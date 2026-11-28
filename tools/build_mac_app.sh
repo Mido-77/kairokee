@@ -144,8 +144,15 @@ if [ "$SIGN_IDENTITY" != "-" ]; then
 fi
 # every program and library inside first, then the app itself
 find "$R" -type f \( -name '*.so' -o -name '*.dylib' -o -perm -u+x \) -print0 |
-    xargs -0 file | awk -F: '/Mach-O/ {print $1}' > "$WORK/macho.txt"
+    xargs -0 file | awk -F: '/Mach-O/ {sub(/ \(for architecture .*$/, "", $1); print $1}' | sort -u > "$WORK/macho.txt"
 echo "$(wc -l < "$WORK/macho.txt" | tr -d ' ') programs and libraries"
+# some libraries also hold an Intel copy, which these Macs never use: keep only the Apple Silicon part
+while IFS= read -r f; do
+    archs="$(lipo -archs "$f" 2>/dev/null || true)"
+    if [ "$archs" != "arm64" ] && echo " $archs " | grep -q " arm64 "; then
+        lipo -thin arm64 "$f" -output "$f.thin" && mv -f "$f.thin" "$f"
+    fi
+done < "$WORK/macho.txt"
 while IFS= read -r f; do codesign "${SIGN_OPTS[@]}" "$f" 2>/dev/null || codesign "${SIGN_OPTS[@]}" "$f"; done < "$WORK/macho.txt"
 codesign "${SIGN_OPTS[@]}" "$APPB"
 codesign --verify --strict --verbose=1 "$APPB"
