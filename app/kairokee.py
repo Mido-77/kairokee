@@ -56,6 +56,8 @@ UPDATE_URL = "https://gist.githubusercontent.com/Mido-77/9fe54f038a55b64085ce594
 IS_MAC = sys.platform == "darwin"
 # what to open when the installed parts are broken (the message must name the right file on each system)
 REPAIR = "Kairokee-Repair.command" if IS_MAC else "Kairokee-Repair.bat"
+if os.environ.get("KAIROKEE_APP") == "mac":   # Kairokee.app (from the .dmg): everything is inside the app
+    REPAIR = "Kairokee again (if it happens again, download the newest Kairokee.dmg and replace the app)"
 
 
 # --------------------------------------------------------------------------- helpers

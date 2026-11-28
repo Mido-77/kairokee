@@ -1,0 +1,88 @@
+# Builds Kairokee.app and Kairokee-<version>.dmg for Macs with Apple Silicon (tools/build_mac_app.sh), opens the
+# app's window once, and uses every main feature once with the app's own Python (tools/smoke_test.py).
+# The .dmg is kept as a download on the run's page (Artifacts, 14 days).
+#
+# Runs only when started by hand (Actions tab > "Mac app (.dmg)" > Run workflow): Mac minutes count 10x on
+# private repos. GitHub's virtual Macs have no usable graphics chip, so the test uses the processor path.
+#
+# To sign and notarize later, add these repository secrets and the steps marked "signing" will use them:
+#   MAC_CERT_P12 (base64 of the Developer ID Application .p12), MAC_CERT_PASSWORD,
+#   MAC_SIGN_IDENTITY ("Developer ID Application: Name (TEAMID)"),
+#   MAC_NOTARY_APPLE_ID, MAC_NOTARY_TEAM_ID, MAC_NOTARY_PASSWORD (an app-specific password)
+name: Mac app (.dmg)
+
+on:
+  workflow_dispatch:
+    inputs:
+      split:
+        description: "Also test the singer / ad-lib split (adds ~10 minutes)"
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    runs-on: macos-latest   # Apple Silicon
+    timeout-minutes: 90
+    env:
+      HAVE_CERT: ${{ secrets.MAC_CERT_P12 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Import the signing certificate (signing)
+        if: env.HAVE_CERT == 'true'
+        env:
+          P12: ${{ secrets.MAC_CERT_P12 }}
+          P12_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.MAC_NOTARY_APPLE_ID }}
+          TEAM_ID: ${{ secrets.MAC_NOTARY_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.MAC_NOTARY_PASSWORD }}
+        run: |
+          KC="$RUNNER_TEMP/sign.keychain-db"; KCPW="$(uuidgen)"
+          security create-keychain -p "$KCPW" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KCPW" "$KC"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KCPW" "$KC"
+          security list-keychain -d user -s "$KC"
+          xcrun notarytool store-credentials kairokee --apple-id "$APPLE_ID" --team-id "$TEAM_ID" --password "$NOTARY_PASSWORD"
+
+      - name: Build the app and the disk image
+        env:
+          SIGN_IDENTITY: ${{ env.HAVE_CERT == 'true' && secrets.MAC_SIGN_IDENTITY || '-' }}
+          NOTARY_PROFILE: ${{ env.HAVE_CERT == 'true' && 'kairokee' || '' }}
+        run: bash tools/build_mac_app.sh
+
+      - name: Open the app's window once (starts the server, loads the page, quits)
+        run: |
+          echo "KAIROKEE_HOME=$RUNNER_TEMP/kairokee-home" >> "$GITHUB_ENV"
+          export KAIROKEE_HOME="$RUNNER_TEMP/kairokee-home"
+          A="dist/Kairokee.app/Contents"
+          "$A/MacOS/Kairokee" "$A/Resources/app/mac_app.py" --check
+          cat "$KAIROKEE_HOME"/app-state.json
+
+      - name: Make a spoken test sentence
+        run: say -o "$RUNNER_TEMP/voice.aiff" "Hello world. This is a karaoke test. We are singing along with the music tonight."
+
+      - name: Smoke test with the app's own Python
+        run: |
+          A="$PWD/dist/Kairokee.app/Contents"
+          export PATH="$A/Resources/bin:$PATH"
+          "$A/MacOS/Kairokee" "$A/Resources/tools/smoke_test.py" --home "$KAIROKEE_HOME" \
+            --voice "$RUNNER_TEMP/voice.aiff" ${{ inputs.split && '--split' || '' }}
+
+      - name: Keep the disk image
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kairokee-dmg
+          path: dist/Kairokee-*.dmg
+          retention-days: 14
+          compression-level: 0
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-app-logs
+          path: ${{ env.KAIROKEE_HOME }}/logs
+          if-no-files-found: ignore

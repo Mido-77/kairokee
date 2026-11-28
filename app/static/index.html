@@ -1662,7 +1662,9 @@ $("#speedSel").addEventListener("change", (e) => {
 function toggleStage(force) {
   const on = force === undefined ? !document.body.classList.contains("stage") : force;
   document.body.classList.toggle("stage", on);
-  if (on && document.documentElement.requestFullscreen && !document.fullscreenElement) {
+  if (window.pywebview && window.pywebview.api && window.pywebview.api.fullscreen) {
+    window.pywebview.api.fullscreen(on);   // the Mac app's own window (Kairokee.app)
+  } else if (on && document.documentElement.requestFullscreen && !document.fullscreenElement) {
     document.documentElement.requestFullscreen().catch(() => {});
   } else if (!on && document.fullscreenElement) {
     document.exitFullscreen().catch(() => {});
