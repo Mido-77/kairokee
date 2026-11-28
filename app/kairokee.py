@@ -24,6 +24,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import lyrics_align
+
 if hasattr(sys.stdout, "reconfigure"):  # so Arabic / French titles print correctly on Windows
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -42,6 +44,9 @@ OLD_KARAOKE_MODEL = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
 # lyrics from audio: "medium" fits a 4 GB GPU. Set KAIROKEE_WHISPER_MODEL=large-v3 for better Arabic (3 GB download)
 WHISPER_MODEL = os.environ.get("KAIROKEE_WHISPER_MODEL", "medium")
 WHISPER_LANGS = {"ar", "en", "fr"}
+# Free graphics memory (MB) each Whisper size needs on an NVIDIA card. Checked just before Whisper starts:
+# if the preferred size does not fit, a smaller one is used, else the processor.
+WHISPER_VRAM_MB = {"large-v3": 3600, "medium": 2000, "small": 1100}
 MATCH_THRESHOLD = 0.75   # how much of a result's song title must match our search to count as "the same song"
 APP_VERSION = "2.2"
 USER_AGENT = f"kairokee/{APP_VERSION} (personal project)"
@@ -448,16 +453,21 @@ def key_folder(folder, semitones):
     return folder / "key" / f"{semitones:+d}"
 
 
+KEYS_KEPT = 3     # other keys kept per song (about 25 MB each); the oldest one is removed first
+
+
 def render_key(folder, semitones):
-    """Make the song's tracks in another key (kept in folder/key/+2/...). Only one other key is kept,
-    to save disk space. Returns the folder that holds the tracks."""
+    """Make the song's tracks in another key (kept in folder/key/+2/...). The last KEYS_KEPT keys used are
+    kept, so going back to one of them is instant. Returns the folder that holds the tracks."""
     if semitones == 0:
         return folder
     dest = key_folder(folder, semitones)
-    for old in (folder / "key").glob("*") if (folder / "key").exists() else []:
-        if old != dest:
-            shutil.rmtree(old, ignore_errors=True)
+    others = [d for d in (folder / "key").glob("*") if d != dest] if (folder / "key").exists() else []
+    others.sort(key=lambda d: d.stat().st_mtime, reverse=True)
+    for old in others[KEYS_KEPT - 1:]:
+        shutil.rmtree(old, ignore_errors=True)
     dest.mkdir(parents=True, exist_ok=True)
+    os.utime(dest)                       # "used just now", for choosing which keys to keep
     # only the tracks the player uses: the singer + ad-libs, or the whole vocals when they are not split
     split = (folder / "lead.mp3").exists() and (folder / "backing.mp3").exists()
     names = ["instrumental.mp3"] + (["lead.mp3", "backing.mp3"] if split else ["vocals.mp3"])
@@ -577,6 +587,9 @@ def choose_best(pool, queries, duration):
         return None
     _, latin_only, diff, best, _ = ranked[0]
     label = f"LRCLIB: {best.get('artistName', '?')} - {best.get('trackName', '?')}"
+    if duration:   # the ranking already prefers the entry closest in length; the timing check runs either way
+        print(f"      chosen entry is {diff:.0f} s {'(same length)' if diff <= lyrics_align.DURATION_CLOSE_S else 'longer/shorter'}"
+              " than the audio")
     if duration and diff > 8:
         label += f"  (length differs by {int(diff)}s - sync may be off)"
     if latin_only:
@@ -639,8 +652,9 @@ def _add_torch_dlls():
 
 def whisper_worker(args):
     """Runs in its own process (a crash here cannot take the server down).
-    args: audio_path out_json language device"""
+    args: audio_path out_json language device [model]"""
     audio, out_json, language, device = args[:4]
+    model_name = (args[4] if len(args) > 4 and args[4] else WHISPER_MODEL)
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")  # harmless Windows warning
     if device == "mlx":
         return mlx_whisper_worker(audio, out_json, language)
@@ -649,7 +663,7 @@ def whisper_worker(args):
 
     compute = "int8_float16" if device == "cuda" else "int8"
     model = WhisperModel(
-        WHISPER_MODEL, device=device, compute_type=compute,
+        model_name, device=device, compute_type=compute,
         cpu_threads=max(4, (os.cpu_count() or 8) // 2),
         download_root=str(MODEL_DIR / "whisper"),
     )
@@ -666,8 +680,8 @@ def whisper_worker(args):
             text = w.word.strip()
             if text:
                 words.append({"w": text, "s": round(w.start, 2), "e": round(w.end, 2)})
-    Path(out_json).write_text(
-        json.dumps({"language": info.language, "words": words}, ensure_ascii=False), encoding="utf-8")
+    Path(out_json).write_text(json.dumps({"language": info.language, "model": model_name, "words": words},
+                                         ensure_ascii=False), encoding="utf-8")
 
 
 # Whisper models made for Apple Silicon graphics (mlx-whisper), same sizes as the normal ones
@@ -736,49 +750,98 @@ def lines_to_lrc(lines):
     return "\n".join(out) + "\n"
 
 
-def transcribe_to_lrc(audio, language=None, say=lambda msg: None):
-    """Listen to a (vocals) audio file and write time-synced lyrics. Returns (lrc_text, language)."""
+def free_vram_mb():
+    """Free memory on the NVIDIA card in MB (asked in a separate process, so this server never keeps
+    graphics memory for itself), or None if it cannot be read."""
+    try:
+        r = subprocess.run([sys.executable, "-c", "import torch; print(torch.cuda.mem_get_info()[0] // 2**20)"],
+                           capture_output=True, text=True, timeout=120, env=child_env("cuda"))
+        return int(r.stdout.strip().splitlines()[-1])
+    except Exception:
+        return None
+
+
+def whisper_plan(say=lambda msg: None):
+    """[(device, model)] to try in order. NVIDIA: the configured size if it fits in the free graphics
+    memory, else a smaller one, else the processor. Mac: Apple graphics. Always ends with the processor."""
+    dev = compute_device()
+    if dev == "cuda":
+        free = free_vram_mb()
+        sizes = list(WHISPER_VRAM_MB)            # biggest first
+        allowed = sizes[sizes.index(WHISPER_MODEL):] if WHISPER_MODEL in sizes else [WHISPER_MODEL]
+        fits = [m for m in allowed if free is None or free >= WHISPER_VRAM_MB.get(m, 0)]
+        print(f"      free graphics memory: {free if free is not None else '?'} MB")
+        if fits:
+            if fits[0] != WHISPER_MODEL:
+                print(f"      using the smaller Whisper model '{fits[0]}' (not enough free graphics memory)")
+            return [("cuda", fits[0]), ("cpu", WHISPER_MODEL)]
+        say("The graphics card memory is full (close other programs to go faster), so the processor is used. "
+            "This is slower. The app is working, it is not frozen.")
+        return [("cpu", WHISPER_MODEL)]
+    if dev == "mps" and mlx_available():
+        return [("mlx", WHISPER_MODEL), ("cpu", WHISPER_MODEL)]
+    return [("cpu", WHISPER_MODEL)]
+
+
+def transcript_path(folder, language):
+    return Path(folder) / f"transcript.{language or 'auto'}.json"
+
+
+def get_transcript(folder, audio, language=None, say=lambda msg: None):
+    """What Whisper hears in `audio`, word by word: {"language", "model", "audio", "words": [{w, s, e}]}.
+    Saved as transcript.<language>.json in the song folder, so it is never computed twice (unless the
+    audio file is newer)."""
     import importlib.util
-
-    if importlib.util.find_spec("faster_whisper") is None:
-        die(f"Writing lyrics from audio is not installed. Close Kairokee and open {REPAIR}.")
-    audio = Path(audio)
-    cache = MODEL_DIR / "whisper"
-    first_time = not (cache.exists() and any(cache.glob(f"*faster-whisper-{WHISPER_MODEL}*")))
-    if IS_MAC and mlx_available():
-        mlx_cache = MODEL_DIR / "whisper-mlx"
-        first_time = not (mlx_cache.exists() and any(mlx_cache.glob(f"*whisper-{WHISPER_MODEL}*")))
-    out = audio.parent / "whisper_words.json"
-    out.unlink(missing_ok=True)
-
     import time
 
+    audio = Path(audio)
+    cache = transcript_path(folder, language)
+    if cache.exists() and cache.stat().st_mtime >= audio.stat().st_mtime:
+        try:
+            data = json.loads(cache.read_text(encoding="utf-8"))
+            if data.get("audio") == audio.name and isinstance(data.get("words"), list):
+                print(f"      using the saved transcript {cache.name} ({len(data['words'])} words)")
+                return data
+        except Exception:
+            pass
+    if importlib.util.find_spec("faster_whisper") is None and not mlx_available():
+        die(f"Writing lyrics from audio is not installed. Close Kairokee and open {REPAIR}.")
+    out = Path(folder) / "whisper_words.json"
+    out.unlink(missing_ok=True)
     started = time.time()
+    plan = whisper_plan(say)
     used = None
-    # NVIDIA card: faster-whisper on the card. Mac: mlx-whisper on the Apple graphics. Else (or if that
-    # fails): faster-whisper on the processor.
-    dev = compute_device()
-    devices = ["cuda", "cpu"] if dev == "cuda" else ["mlx", "cpu"] if dev == "mps" and mlx_available() else ["cpu"]
-    for device in devices:
-        if device == devices[0]:
-            size = {"small": "0.5 GB", "medium": "1.5 GB", "large-v3": "3 GB"}.get(WHISPER_MODEL, "over 1 GB")
-            say(f"First time only: downloading the lyrics model (about {size}). This can take 10 minutes or more."
-                if first_time else "")   # otherwise the page shows the expected time for this computer
+    for k, (device, model) in enumerate(plan):
+        if k == 0:
+            dl = MODEL_DIR / ("whisper-mlx" if device == "mlx" else "whisper")
+            first_time = not (dl.exists() and any(dl.glob(f"*whisper-{model}*")))
+            size = {"small": "0.5 GB", "medium": "1.5 GB", "large-v3": "3 GB"}.get(model, "over 1 GB")
+            if first_time:
+                say(f"First time only: downloading the lyrics model (about {size}). This can take 10 minutes or more.")
         else:
             say(CPU_FALLBACK_MSG)
         cmd = [sys.executable, str(Path(__file__).resolve()), "--whisper-worker",
-               str(audio), str(out), language or "", device]
-        if run_child(cmd, child_env(device)) == 0 and out.exists():
-            used = device
+               str(audio), str(out), language or "", device, model]
+        if run_child(cmd, child_env("cpu" if device == "cpu" else device)) == 0 and out.exists():
+            used = (device, model)
             break
     else:
-        die("Could not write the lyrics from the audio. Read the error printed in the Kairokee window.")
-
+        die("Could not listen to the vocals with Whisper. Read the error printed in the Kairokee window.")
     data = json.loads(out.read_text(encoding="utf-8"))
     out.unlink(missing_ok=True)
+    data["audio"] = audio.name
+    data.setdefault("model", used[1])
+    cache.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    dev_name = DEVICE_NAMES.get("mps" if used[0] == "mlx" else used[0], used[0])
+    print(f"      Whisper {used[1]} on the {dev_name}: {len(data['words'])} words in {int(time.time() - started)} s, "
+          f"language: {data.get('language')} (saved as {cache.name})")
+    return data
+
+
+def transcribe_to_lrc(audio, language=None, say=lambda msg: None, folder=None):
+    """Listen to a (vocals) audio file and write time-synced lyrics. Returns (lrc_text, language)."""
+    data = get_transcript(folder or Path(audio).parent, audio, language, say)
     lines = words_to_lines(data["words"])
-    print(f"      lyrics written on the {DEVICE_NAMES.get('mps' if used == 'mlx' else used, used)} in "
-          f"{int(time.time() - started)} s: {len(lines)} lines, language: {data.get('language')}")
     if not lines:
         die("No singing was detected in the audio, so no lyrics could be written.")
     return lines_to_lrc(lines), data.get("language")
@@ -789,9 +852,51 @@ def write_lyrics_from_audio(folder, language=None, say=lambda msg: None, fallbac
     src = next((f for f in (folder / "lead.mp3", folder / "vocals.mp3") if f.exists()), fallback_audio)
     if not src:
         die("This song has no vocals track to write lyrics from.")
-    lrc, lang = transcribe_to_lrc(src, language, say)
+    lrc, lang = transcribe_to_lrc(src, language, say, folder)
     (folder / "lyrics.lrc").write_text(lrc, encoding="utf-8")
     return f"Written by the app from the audio (Whisper {WHISPER_MODEL}, language: {lang})"
+
+
+def fix_timing_with_whisper(folder, language=None, say=lambda msg: None):
+    """Keep the lyrics' words, take each line's time from what Whisper hears (see lyrics_retime.py).
+    The lyrics file only changes when enough of the song matched. Returns the result dict
+    (+ "transcribed": True when Whisper really ran, False when its saved transcript was reused)."""
+    import lyrics_retime
+
+    folder = Path(folder)
+    lrc_path = folder / "lyrics.lrc"
+    audio = lyrics_align.vocals_file(folder)
+    if not lrc_path.exists():
+        die("This song has no lyrics to fix.")
+    if not audio:
+        die("This song has no vocals track to listen to.")
+    lrc = lrc_path.read_text(encoding="utf-8")
+    language = language if language in WHISPER_LANGS else lyrics_retime.detect_language(lrc)
+    cached = transcript_path(folder, language)
+    transcribed = not (cached.exists() and cached.stat().st_mtime >= audio.stat().st_mtime)
+    say("Listening to the vocals with Whisper..." if transcribed else "")
+    data = get_transcript(folder, audio, language, say)
+    say("Matching the lyrics with what was heard...")
+    res = lyrics_retime.retime(lrc, data["words"])
+    placed = sum(1 for x in res["lines"] if x["placed"] and x["words"])
+    total = sum(1 for x in res["lines"] if x["words"])
+    print(f"      AI timing: {placed} of {total} lines placed ({res['share']:.0%}, compared by {res['method']}) -> "
+          f"{'used' if res['accepted'] else 'NOT used, the old timing is kept'}")
+    meta = json.loads((folder / "meta.json").read_text(encoding="utf-8")) if (folder / "meta.json").exists() else {}
+    timing = {"method": "whisper", "language": language, "share": res["share"], "placed": placed, "lines": total}
+    if res["accepted"]:
+        lyrics_align.backup_original(folder)
+        lrc_path.write_text(res["lrc"], encoding="utf-8")
+        meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+        meta["offset"] = 0.0          # the slider was set for the old timing (Restore brings it back)
+        timing["status"] = "retimed"
+    else:
+        timing["status"] = "retime_failed"
+    meta["timing"] = timing
+    (folder / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    res["transcribed"] = transcribed
+    res["timing"] = timing
+    return res
 
 
 # --------------------------------------------------------------------------- lead vs backing vocals
@@ -981,11 +1086,13 @@ def run_pipeline(video, query, keep="both", keep_temp=False, segment=None,
     check_cancel()
     stage("lyrics")
     queries = build_queries(query, video["title"])
-    found = fetch_lyrics(queries, video["duration"])
+    duration = video.get("duration") or media_duration(folder / "instrumental.mp3")
+    found = fetch_lyrics(queries, duration)
     source = None
     if found:
         lrc, source = found
         (folder / "lyrics.lrc").write_text(lrc, encoding="utf-8")
+        (folder / lyrics_align.BACKUP_NAME).unlink(missing_ok=True)   # a backup of older lyrics of this folder
         print(f"      found -> {source}")
     else:
         print("      no synced lyrics found online.")
@@ -1026,6 +1133,15 @@ def run_pipeline(video, query, keep="both", keep_temp=False, segment=None,
         "offset": old.get("offset", 0.0),
     }
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # online lyrics are often timed to another upload of the song: check them against the singing
+    if found:
+        detail("Checking the lyrics timing against the singing...")
+        try:
+            lyrics_align.auto_fix_timing(folder)
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception as e:  # not fatal: the lyrics stay as they were
+            print(f"\n[!] Could not check the lyrics timing: {e}\n")
 
     if not keep_temp:
         wav.unlink(missing_ok=True)

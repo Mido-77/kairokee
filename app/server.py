@@ -22,11 +22,12 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import kairokee as kk
+import lyrics_align as la
 
 PORT = int(os.environ.get("KAIROKEE_PORT") or 8000)   # the launcher picks a free port
 # On Windows, closing a browser tab can print a scary but harmless "connection reset" traceback.
@@ -82,10 +83,11 @@ timings_lock = threading.Lock()
 device_info = {}
 # Seconds of waiting per minute of song. Used until this computer has measured its own speed.
 DEFAULT_PER_MINUTE = {
-    "cuda": {"fast": 15, "split": 30, "transcribe": 20},
-    "mps": {"fast": 25, "split": 90, "transcribe": 30},     # Apple Silicon: a first guess, replaced by real timings
-    "dml": {"fast": 35, "split": 440, "transcribe": 40},    # AMD / Intel graphics: only the voice separation is faster
-    "cpu": {"fast": 70, "split": 440, "transcribe": 40},
+    # "key": changing the key with ffmpeg, done by the processor on every computer
+    "cuda": {"fast": 15, "split": 30, "transcribe": 20, "key": 5},
+    "mps": {"fast": 25, "split": 90, "transcribe": 30, "key": 5},     # Apple Silicon: a first guess, replaced by real timings
+    "dml": {"fast": 35, "split": 440, "transcribe": 40, "key": 6},    # AMD / Intel graphics: only the voice separation is faster
+    "cpu": {"fast": 70, "split": 440, "transcribe": 40, "key": 6},
 }
 
 
@@ -147,7 +149,33 @@ def api_config():
         per[kind] = round(statistics.median(samples), 1) if samples else default
         measured[kind] = bool(samples)
     return {"device": info["device"], "gpu": info["gpu"], "fast": info["device"] != "cpu",
-            "perMinute": per, "measured": measured, "version": kk.APP_VERSION}
+            "perMinute": per, "measured": measured, "version": kk.APP_VERSION, "phoneUrl": phone_url()}
+
+
+# --------------------------------------------------------------------------- phone mode: address + QR code
+def phone_url():
+    """The address phones on the same Wi-Fi open, or None when phone mode is off."""
+    if not PHONE_MODE:
+        return None
+    ip = lan_ip()
+    return f"http://{ip}:{PORT}" if ip else None
+
+
+@app.get("/api/qr")
+def api_qr():
+    """QR code (SVG) of the phone address, to scan with the phone's camera."""
+    url = phone_url()
+    if not url:
+        raise HTTPException(404, "Phone mode is off.")
+    try:
+        import io
+
+        import segno
+    except ImportError:
+        raise HTTPException(501, "The QR code part is not installed yet (it is added the next time Kairokee starts).")
+    buf = io.BytesIO()
+    segno.make(url, error="m").save(buf, kind="svg", scale=8, border=2, dark="#151226", light="#ffffff")
+    return Response(buf.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
 
 
 # --------------------------------------------------------------------------- new version notice
@@ -214,6 +242,7 @@ def song_summary(folder):
         "hasLead": (folder / "lead.mp3").exists() and (folder / "backing.mp3").exists(),
         "hasCover": (folder / "cover.jpg").exists(),
         "hasPrevious": (folder / "lyrics.previous.lrc").exists(),
+        "hasOriginal": (folder / la.BACKUP_NAME).exists(),
     }
 
 
@@ -379,7 +408,66 @@ def api_song(slug: str):
         "source": meta.get("lyrics_source"),
         "duration": meta.get("video_duration"),
         "key": int(meta.get("key") or 0),
+        "timing": meta.get("timing"),
+        "canAutoFix": lrc.exists() and la.vocals_file(folder) is not None,
+        "hasTranscript": any(folder.glob("transcript.*.json")),
     }
+
+
+# --------------------------------------------------------------------------- lyrics timing (whole-song shift)
+def auto_timing(folder):
+    """Check online lyrics against the singing and shift them if the answer is clear (about a second).
+    Never fatal: on any problem the lyrics simply stay as they are."""
+    try:
+        return la.auto_fix_timing(folder)
+    except Exception as e:
+        print(f"[!] Could not check the lyrics timing: {e}")
+        return {"status": "not_verified", "reason": str(e)}
+
+
+@app.post("/api/song/{slug}/auto-timing")
+def api_auto_timing(slug: str):
+    folder = song_folder(slug)
+    if not (folder / "lyrics.lrc").exists():
+        raise HTTPException(400, "This song has no lyrics yet.")
+    if la.vocals_file(folder) is None:
+        raise HTTPException(400, "This song was saved without the vocals, so the timing cannot be checked.")
+    try:
+        return la.auto_fix_timing(folder)
+    except Exception as e:
+        raise HTTPException(500, f"Could not check the timing: {e}")
+
+
+class RetimeBody(BaseModel):
+    language: str = ""      # "", "ar", "en" or "fr"; empty = from the lyrics
+
+
+@app.post("/api/song/{slug}/retime")
+def api_retime(slug: str, body: RetimeBody):
+    """Keep the words, fix each line's time with Whisper (slow the first time, then the transcript is saved)."""
+    folder = song_folder(slug)
+    if not (folder / "lyrics.lrc").exists():
+        raise HTTPException(400, "This song has no lyrics yet.")
+    if la.vocals_file(folder) is None:
+        raise HTTPException(400, "This song was saved without the vocals, so the timing cannot be fixed.")
+
+    def work(job):
+        began = time.time()
+        res = kk.fix_timing_with_whisper(folder, body.language, lambda m: job.__setitem__("detail", m))
+        if res["transcribed"]:
+            record_timing("transcribe", time.time() - began, read_meta(folder).get("video_duration"))
+        job["result"] = res["timing"]
+
+    return {"job": start_job("retime", slug, work)}
+
+
+@app.post("/api/song/{slug}/restore-original")
+def api_restore_original(slug: str):
+    """Undo the automatic timing fix: the lyrics and the timing slider go back to how they were."""
+    folder = song_folder(slug)
+    if not la.restore_original(folder):
+        raise HTTPException(400, "There is no original copy of these lyrics (they were never changed automatically).")
+    return {"ok": True}
 
 
 # --------------------------------------------------------------------------- delete (recoverable)
@@ -450,10 +538,13 @@ def api_key(slug: str, body: KeyBody):
     with job_lock:
         if any(j["state"] == "running" for j in jobs.values()):
             raise HTTPException(409, "Wait until the song that is being prepared is finished.")
+    began = time.time()
     try:
         kk.render_key(folder, n)
     except kk.KairokeeError as e:
         raise HTTPException(500, str(e))
+    if time.time() - began > 2:          # really rendered (not already there): remember how long it took
+        record_timing("key", time.time() - began, read_meta(folder).get("video_duration"))
     meta = read_meta(folder)
     meta["key"] = n
     write_meta(folder, meta)
@@ -560,10 +651,11 @@ def api_online_lyrics(slug: str):
     lrc, source = found
     stash_previous_lyrics(folder)
     (folder / "lyrics.lrc").write_text(lrc, encoding="utf-8")
+    la.forget_backup(folder)
     meta = read_meta(folder)
     meta["lyrics_source"] = source
     write_meta(folder, meta)
-    return {"ok": True, "source": source}
+    return {"ok": True, "source": source, "timing": auto_timing(folder)}
 
 
 candidate_cache = {}   # slug -> {id: LRCLIB entry} from the last search, used by "use-lyrics"
@@ -616,10 +708,11 @@ def api_use_lyrics(slug: str, body: UseLyricsBody):
         raise HTTPException(400, "Search again, then pick the lyrics.")
     stash_previous_lyrics(folder)
     (folder / "lyrics.lrc").write_text(entry["syncedLyrics"], encoding="utf-8")
+    la.forget_backup(folder)
     meta = read_meta(folder)
     meta["lyrics_source"] = f"LRCLIB: {entry.get('artistName', '?')} - {entry.get('trackName', '?')} (chosen by you)"
     write_meta(folder, meta)
-    return {"ok": True}
+    return {"ok": True, "timing": auto_timing(folder)}
 
 
 @app.post("/api/song/{slug}/lyrics-swap")
@@ -635,6 +728,7 @@ def api_lyrics_swap(slug: str):
         prev.write_text(old_cur, encoding="utf-8")
     else:
         prev.unlink()
+    la.forget_backup(folder)
     meta = read_meta(folder)
     meta["lyrics_source"], meta["previous_source"] = meta.get("previous_source"), meta.get("lyrics_source")
     write_meta(folder, meta)
@@ -661,6 +755,7 @@ def api_transcribe(slug: str, body: TranscribeBody):
         source_before = read_meta(folder).get("lyrics_source")
         began = time.time()
         source = kk.write_lyrics_from_audio(folder, language, lambda m: job.__setitem__("detail", m))
+        la.forget_backup(folder)       # timed from the singing itself: nothing to undo
         meta = read_meta(folder)
         record_timing("transcribe", time.time() - began, meta.get("video_duration"))
         # keep the old lyrics so they can be restored (but never keep app-written ones over better ones)

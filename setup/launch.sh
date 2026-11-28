@@ -283,6 +283,18 @@ confirm_youtube_helpers() {
     fi
 }
 
+confirm_small_parts() {
+    # Small packages added in later versions (installed in a second, without a full setup again):
+    #   segno - draws the QR code that phones scan in phone mode
+    for pkg in segno; do
+        if ! "$UV" pip show --python "$VENV_PY" "$pkg" >/dev/null 2>&1; then
+            info "Installing a small new part ($pkg)..."
+            "$UV" pip install --python "$VENV_PY" "$pkg" -c "$SETUP_DIR/constraints.txt" >/dev/null 2>&1 ||
+                note "Could not install $pkg. Kairokee works without it; open Kairokee again with the internet on."
+        fi
+    done
+}
+
 port_busy() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 kairokee_on() { curl -fs --max-time 3 "http://127.0.0.1:$1/api/config" 2>/dev/null | grep -q '"perMinute"'; }
 
@@ -301,6 +313,9 @@ start_kairokee() {
         if port_busy "$p"; then
             if kairokee_on "$p"; then
                 echo "${C_GREEN}Kairokee is already running. Opening it...${C_OFF}"
+                if [ "$PHONE" -eq 1 ] && ! curl -fs --max-time 3 "http://127.0.0.1:$p/api/config" | grep -q '"phoneUrl":"http'; then
+                    note "The Kairokee that is already open is NOT in phone mode (or is an older version). Close its window, then open Kairokee-Phone again."
+                fi
                 open "http://localhost:$p"
                 return 0
             fi
@@ -408,6 +423,7 @@ else
     setup
 fi
 confirm_youtube_helpers
+confirm_small_parts
 if [ "$SETUP_ONLY" -eq 1 ]; then
     echo "${C_GREEN}Setup only: everything is installed. Not starting Kairokee.${C_OFF}"
     exit 0

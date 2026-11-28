@@ -501,6 +501,22 @@ function Confirm-YouTubeHelpers {
     }
 }
 
+function Confirm-SmallParts {
+    # Small packages added in later versions (installed in a second, without a full setup again):
+    #   segno - draws the QR code that phones scan in phone mode
+    foreach ($pkg in @('segno')) {
+        try {
+            $r = Get-NativeOutput $Uv @('pip', 'show', '--python', $VenvPy, $pkg)
+            if ($r.Code -ne 0) {
+                Write-Info "Installing a small new part ($pkg)..."
+                $r = Get-NativeOutput $Uv @('pip', 'install', '--python', $VenvPy, $pkg, '-c', (Join-Path $SetupDir 'constraints.txt'))
+                if ($r.Code -ne 0) { Write-Note "Could not install $pkg. Kairokee works without it; open Kairokee again with the internet on." }
+            }
+        }
+        catch { }
+    }
+}
+
 function Test-KairokeeRunning([int]$p) {
     try {
         $r = Invoke-WebRequest -Uri "http://127.0.0.1:$p/api/config" -UseBasicParsing -TimeoutSec 3
@@ -519,6 +535,12 @@ function Start-Kairokee($state) {
         if (Test-PortBusy $p) {
             if (Test-KairokeeRunning $p) {
                 Write-Host 'Kairokee is already running. Opening it...' -ForegroundColor Green
+                $phoneOn = $false
+                try { $phoneOn = (Invoke-WebRequest -Uri "http://127.0.0.1:$p/api/config" -UseBasicParsing -TimeoutSec 3).Content -match '"phoneUrl":"http' } catch { }
+                if ($Phone -and -not $phoneOn) {
+                    Write-Note 'The Kairokee that is already open is NOT in phone mode (or is an older version). Close its black window, then open Kairokee-Phone again.'
+                    Read-Host '    Press Enter to close this window'
+                }
                 Start-Process "http://localhost:$p"
                 return
             }
@@ -649,6 +671,7 @@ try {
         }
     }
     Confirm-YouTubeHelpers
+    Confirm-SmallParts
     Set-Shortcut $false
     if ($SetupOnly) { Write-Host 'Setup only: everything is installed. Not starting Kairokee.' -ForegroundColor Green }
     else { Start-Kairokee $state }
