@@ -12,6 +12,9 @@
 name: Mac app (.dmg)
 
 on:
+  push:   # TEMPORARY while the .dmg build is being made: remove before merging (then it runs only by hand)
+    branches: [faster-install-and-mac-app]
+    paths: [".github/workflows/mac-app.yml", "tools/build_mac_app.sh", "mac/**", "app/**", "setup/**"]
   workflow_dispatch:
     inputs:
       split:
