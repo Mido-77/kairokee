@@ -27,6 +27,8 @@ SHARED = [
     "setup/requirements.txt",
     "setup/constraints.txt",
     "setup/selftest.py",
+    "setup/prefetch.py",
+    "setup/mirror.txt",
     "tools/bench_split.py",
 ]
 WINDOWS = SHARED + [

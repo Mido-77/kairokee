@@ -88,21 +88,64 @@ run() {
     fail "$what failed. Scroll up to read the error. A weak internet connection is the usual cause: just open Kairokee again and it will continue."
 }
 
-# download URL to FILE and check its SHA-256 checksum
+# Optional fast copy of the big downloads (setup/mirror.txt, see tools/build_mirror.py). It is tried
+# first; the original addresses stay as the fallback, and checksums are always checked.
+MIRROR="${KAIROKEE_MIRROR:-}"
+if [ -z "$MIRROR" ] && [ -f "$SETUP_DIR/mirror.txt" ]; then
+    MIRROR="$(grep -v '^[[:space:]]*#' "$SETUP_DIR/mirror.txt" | tr -d '\r' | awk 'NF {print $1; exit}')"
+fi
+MIRROR="${MIRROR%/}"
+
+# get_file DEST SHA256 MIRROR_NAME URL [URL...]
+# Download to DEST, trying the mirror and then each address in turn. A broken download continues where it
+# stopped instead of starting again, and the SHA-256 checksum is checked. GET_QUIET=1: no progress bar.
 get_file() {
-    local url="$1" dest="$2" sha="$3"
-    rm -f "$dest.part"
-    if ! curl -fL --retry 3 --connect-timeout 30 -o "$dest.part" "$url"; then
-        rm -f "$dest.part"; return 1
+    local dest="$1" sha="$2" name="$3"; shift 3
+    local part="$dest.part" url try before code got
+    [ -n "$MIRROR" ] && set -- "$MIRROR/$name" "$@"
+    for url in "$@"; do
+        try=1
+        while [ "$try" -le 4 ]; do
+            before=0
+            [ -f "$part" ] && before=$(wc -c < "$part" | tr -d ' ')
+            # -C - continues the download; -y/-Y: give up on a stalled connection after 60 s and continue
+            curl -fL -C - --connect-timeout 30 -y 60 -Y 10000 ${GET_QUIET:+-sS} -o "$part" "$url"
+            code=$?
+            if [ -f "$part" ]; then
+                got="$(shasum -a 256 "$part" | awk '{print $1}')"
+                if [ "$got" = "$sha" ]; then mv -f "$part" "$dest"; return 0; fi
+                if [ "$code" -eq 0 ]; then
+                    echo "    The download from $url was damaged or changed (checksum does not match)."
+                    rm -f "$part"
+                elif [ "$(wc -c < "$part" | tr -d ' ')" -le "$before" ]; then
+                    rm -f "$part"     # no progress: start fresh next time
+                fi
+            fi
+            [ "$code" -eq 22 ] && break   # the server said no (for example "not found"): try the next address
+            try=$((try + 1))
+            [ "$try" -le 4 ] && sleep 3
+        done
+    done
+    return 1
+}
+
+# Download the AI models in the background while the rest installs (setup/prefetch.py), with a small separate
+# Python environment so it never touches the main one. Never stops the setup: the app downloads any
+# missing model itself. Sets MODELS_PID.
+MODELS_PID=""
+start_model_download() {
+    local whisper="$1" penv="$KHOME/cache/prefetch-env" models="$DATA_DIR/models"
+    rm -rf "$penv"
+    if ! "$UV" venv "$penv" --python 3.11 --quiet >/dev/null 2>&1 ||
+        ! "$UV" pip install --python "$penv/bin/python" --quiet huggingface_hub hf-xet -c "$SETUP_DIR/constraints.txt" >/dev/null 2>&1; then
+        note "Could not start downloading the AI models early. The app downloads them when it first needs them."
+        return 0
     fi
-    local got
-    got="$(shasum -a 256 "$dest.part" | awk '{print $1}')"
-    if [ "$got" != "$sha" ]; then
-        rm -f "$dest.part"
-        echo "    The download from $url was damaged or changed (checksum does not match)."
-        return 1
-    fi
-    mv -f "$dest.part" "$dest"
+    mkdir -p "$models"
+    "$penv/bin/python" -I "$SETUP_DIR/prefetch.py" --models "$models" --demucs --whisper "$whisper" \
+        --whisper-kind mlx --adlib ${MIRROR:+--mirror "$MIRROR"} > "$LOG_DIR/prefetch.log" 2>&1 &
+    MODELS_PID=$!
+    ok "The AI models download in the background at the same time (Whisper $whisper, ad-lib splitter)"
 }
 
 state_get() { [ -f "$STATE_FILE" ] && grep "^$1=" "$STATE_FILE" | head -n 1 | cut -d= -f2-; }
@@ -164,7 +207,7 @@ setup() {
     if [ ! -x "$UV" ]; then
         mkdir -p "$TOOLS_DIR"
         info "Downloading..."
-        get_file "$UV_URL" "$TOOLS_DIR/uv.tar.gz" "$UV_SHA" || fail "Could not download the installer tool (uv). Check the internet and open Kairokee again."
+        get_file "$TOOLS_DIR/uv.tar.gz" "$UV_SHA" "${UV_URL##*/}" "$UV_URL" || fail "Could not download the installer tool (uv). Check the internet and open Kairokee again."
         tar -xzf "$TOOLS_DIR/uv.tar.gz" -C "$TOOLS_DIR" || fail "Could not unpack the installer tool (uv)."
         rm -f "$TOOLS_DIR/uv.tar.gz"
         local found
@@ -181,6 +224,28 @@ setup() {
     run 'Creating the Kairokee environment' 1 "$UV" venv "$VENV_DIR" --python 3.11
     ok "Ready"
 
+    # From here on, the smaller downloads run in the background while PyTorch and the rest install
+    local ffzip="$KHOME/cache/ffmpeg.zip" fpzip="$KHOME/cache/ffprobe.zip" ffmpeg_pid="" deno_pid=""
+    local need_ffmpeg=1
+    if [ -x "$FFMPEG_DIR/ffmpeg" ] && [ -x "$FFMPEG_DIR/ffprobe" ]; then need_ffmpeg=0
+    elif command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then need_ffmpeg=0; fi
+    mkdir -p "$KHOME/cache" "$DENO_DIR"
+    if [ "$need_ffmpeg" -eq 1 ]; then
+        ( GET_QUIET=1
+          [ -f "$ffzip" ] || get_file "$ffzip" "$FFMPEG_SHA" ffmpeg-9.1-macos-arm64.zip "$FFMPEG_BASE/ffmpeg.zip"
+          [ -f "$fpzip" ] || get_file "$fpzip" "$FFPROBE_SHA" ffprobe-9.1-macos-arm64.zip "$FFMPEG_BASE/ffprobe.zip"
+        ) >> "$LOG_DIR/downloads.log" 2>&1 &
+        ffmpeg_pid=$!
+    fi
+    if [ ! -x "$DENO_DIR/deno" ] && [ ! -f "$DENO_DIR/deno.zip" ]; then
+        ( GET_QUIET=1 get_file "$DENO_DIR/deno.zip" "$DENO_SHA" "${DENO_URL##*/}" "$DENO_URL" ) >> "$LOG_DIR/downloads.log" 2>&1 &
+        deno_pid=$!
+    fi
+    # Lyrics model: it runs on the Mac's graphics (fast on Apple Silicon), so pick it by memory size
+    local whisper=small
+    [ "$ram_gb" -ge 16 ] && whisper=medium
+    start_model_download "$whisper"
+
     title "[4/$total] Installing PyTorch - this is the big one, please wait"
     install_torch
     ok "Installed"
@@ -196,13 +261,21 @@ setup() {
     elif command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
         ok "ffmpeg is already installed on this Mac ($(command -v ffmpeg))"
     else
+        if [ -n "$ffmpeg_pid" ]; then
+            info "Finishing the download (it ran during the PyTorch install)..."
+            wait "$ffmpeg_pid"
+        fi
         local tmp="$KHOME/cache/ffmpeg-tmp"
         rm -rf "$tmp"; mkdir -p "$tmp/x" "$FFMPEG_DIR"
-        info "Downloading from ffmpeg.martin-riedl.de ..."
-        get_file "$FFMPEG_BASE/ffmpeg.zip" "$tmp/ffmpeg.zip" "$FFMPEG_SHA" &&
-            get_file "$FFMPEG_BASE/ffprobe.zip" "$tmp/ffprobe.zip" "$FFPROBE_SHA" ||
-            fail "Could not download ffmpeg. Check the internet connection and open Kairokee again. (If you use Homebrew, 'brew install ffmpeg' also works.)"
-        unzip -oq "$tmp/ffmpeg.zip" -d "$tmp/x" && unzip -oq "$tmp/ffprobe.zip" -d "$tmp/x" || fail "Could not unpack ffmpeg."
+        if [ ! -f "$ffzip" ] || [ ! -f "$fpzip" ]; then
+            info "Downloading..."
+            { [ -f "$ffzip" ] || get_file "$ffzip" "$FFMPEG_SHA" ffmpeg-9.1-macos-arm64.zip "$FFMPEG_BASE/ffmpeg.zip"; } &&
+                { [ -f "$fpzip" ] || get_file "$fpzip" "$FFPROBE_SHA" ffprobe-9.1-macos-arm64.zip "$FFMPEG_BASE/ffprobe.zip"; } ||
+                fail "Could not download ffmpeg. Check the internet connection and open Kairokee again. (If you use Homebrew, 'brew install ffmpeg' also works.)"
+        fi
+        unzip -oq "$ffzip" -d "$tmp/x" && unzip -oq "$fpzip" -d "$tmp/x" ||
+            { rm -f "$ffzip" "$fpzip"; fail "Could not unpack ffmpeg. Open Kairokee again to download it again."; }
+        rm -f "$ffzip" "$fpzip"
         local ff fp
         ff="$(find "$tmp/x" -type f -name ffmpeg | head -n 1)"
         fp="$(find "$tmp/x" -type f -name ffprobe | head -n 1)"
@@ -214,6 +287,7 @@ setup() {
         "$FFMPEG_DIR/ffmpeg" -hide_banner -version >/dev/null 2>&1 || fail "The downloaded ffmpeg does not run on this Mac."
         ok "Ready"
     fi
+    [ -n "$deno_pid" ] && wait "$deno_pid"   # Deno is unpacked after the setup (confirm_youtube_helpers)
 
     title "[7/$total] Testing everything"
     local t err device problems
@@ -235,16 +309,20 @@ setup() {
     fi
     ok "PyTorch $(json_field "$t" torch), mode: $(echo "$device" | tr '[:lower:]' '[:upper:]')"
 
-    # Lyrics model: it runs on the processor on a Mac (fast on Apple Silicon), so pick it by memory size
-    local whisper=small
-    [ "$ram_gb" -ge 16 ] && whisper=medium
-
     : > "$STATE_FILE"
     state_set SetupVersion "$SETUP_VERSION"
     state_set Device "$device"
     state_set GpuName "${chip:-Apple Silicon}"
     state_set Whisper "$whisper"
     state_set LastYtdlpCheck "$(date +%s)"
+    if [ -n "$MODELS_PID" ] && kill -0 "$MODELS_PID" 2>/dev/null; then
+        if [ "$SETUP_ONLY" -eq 1 ]; then
+            info "Waiting for the AI models to finish downloading..."
+            wait "$MODELS_PID"
+        else
+            note "Some AI models are still downloading in the background (logs/prefetch.log). Kairokee can be used already; keep this window open so they can finish."
+        fi
+    fi
     echo
     echo "${C_GREEN}Setup finished. You will not see this part again.${C_OFF}"
 }
@@ -273,7 +351,8 @@ confirm_youtube_helpers() {
     if [ ! -x "$DENO_DIR/deno" ]; then
         info "Getting Deno (a small program that YouTube downloads need)..."
         mkdir -p "$DENO_DIR"
-        if get_file "$DENO_URL" "$DENO_DIR/deno.zip" "$DENO_SHA" && unzip -oq "$DENO_DIR/deno.zip" -d "$DENO_DIR"; then
+        if { [ -f "$DENO_DIR/deno.zip" ] || get_file "$DENO_DIR/deno.zip" "$DENO_SHA" "${DENO_URL##*/}" "$DENO_URL"; } &&
+            unzip -oq "$DENO_DIR/deno.zip" -d "$DENO_DIR"; then
             chmod +x "$DENO_DIR/deno"
             xattr -d com.apple.quarantine "$DENO_DIR/deno" 2>/dev/null
         else
@@ -281,6 +360,18 @@ confirm_youtube_helpers() {
         fi
         rm -f "$DENO_DIR/deno.zip"
     fi
+}
+
+confirm_small_parts() {
+    # Small packages added in later versions (installed in a second, without a full setup again):
+    #   segno - draws the QR code that phones scan in phone mode
+    for pkg in segno; do
+        if ! "$UV" pip show --python "$VENV_PY" "$pkg" >/dev/null 2>&1; then
+            info "Installing a small new part ($pkg)..."
+            "$UV" pip install --python "$VENV_PY" "$pkg" -c "$SETUP_DIR/constraints.txt" >/dev/null 2>&1 ||
+                note "Could not install $pkg. Kairokee works without it; open Kairokee again with the internet on."
+        fi
+    done
 }
 
 port_busy() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
@@ -301,6 +392,9 @@ start_kairokee() {
         if port_busy "$p"; then
             if kairokee_on "$p"; then
                 echo "${C_GREEN}Kairokee is already running. Opening it...${C_OFF}"
+                if [ "$PHONE" -eq 1 ] && ! curl -fs --max-time 3 "http://127.0.0.1:$p/api/config" | grep -q '"phoneUrl":"http'; then
+                    note "The Kairokee that is already open is NOT in phone mode (or is an older version). Close its window, then open Kairokee-Phone again."
+                fi
                 open "http://localhost:$p"
                 return 0
             fi
@@ -408,6 +502,7 @@ else
     setup
 fi
 confirm_youtube_helpers
+confirm_small_parts
 if [ "$SETUP_ONLY" -eq 1 ]; then
     echo "${C_GREEN}Setup only: everything is installed. Not starting Kairokee.${C_OFF}"
     exit 0

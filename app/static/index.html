@@ -97,8 +97,18 @@
   .line.past { opacity: .22; }
   .line.active { opacity: 1; }
   .line.gap { color: var(--faint); }
-  .line .w { transition: color .12s; }
-  .line .w.sung { color: var(--amber); }
+  /* word-by-word wipe, only on the line being sung: the colour fills each word as it is sung.
+     --p (0..1) is set on the one word being sung; words already sung get .done. Arabic words (.r) fill from the right. */
+  .line.active .w {
+    --p: 0;
+    background-image: linear-gradient(to right, var(--amber) calc(var(--p) * 100%), var(--paper) calc(var(--p) * 100%));
+    -webkit-background-clip: text; background-clip: text;
+    color: transparent; -webkit-text-fill-color: transparent;
+  }
+  .line.active .w.r {
+    background-image: linear-gradient(to left, var(--amber) calc(var(--p) * 100%), var(--paper) calc(var(--p) * 100%));
+  }
+  .line.active .w.done { --p: 1; }
   .empty { padding: 2rem 1.25rem; text-align: center; color: var(--dim); }
   .empty .btn { margin-top: .75rem; }
 
@@ -201,6 +211,10 @@
   .update ul { margin: .35rem 0; padding-inline-start: 1.2rem; font-size: .9rem; color: var(--dim); }
   .update .how { font-size: .9rem; }
   .update button { margin-top: .4rem; }
+  .phonebox { display: flex; gap: 1rem; align-items: center; margin: 0 0 1.25rem; background: var(--stage);
+              border: 1px solid var(--edge); border-radius: 1rem; padding: .8rem 1rem; }
+  .phonebox img { width: 132px; height: 132px; border-radius: .5rem; background: #fff; flex: none; }
+  .phonebox .addr { font-weight: 600; overflow-wrap: anywhere; }
   .version { margin-top: 2.5rem; font-size: .8rem; color: var(--faint); text-align: center; }
   .addfile { margin-top: .75rem; display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; font-size: .9rem; }
   .addfile label.btn { font-size: .9rem; padding: .35rem .9rem; }
@@ -238,6 +252,18 @@
     <ul id="updateNotes"></ul>
     <div id="updateHow" class="how"></div>
     <button id="updateHide" class="btn nudge" type="button">Hide until the next version</button>
+  </div>
+
+  <div id="phoneBox" class="phonebox" hidden>
+    <img id="phoneQr" alt="QR code of the phone address">
+    <div>
+      <strong>Sing from your phone</strong>
+      <div class="muted" style="font-size:.9rem">Connect the phone to the same Wi-Fi, then point its camera at this code. Or type:</div>
+      <div id="phoneAddr" class="addr"></div>
+      <div class="muted" style="font-size:.8rem;margin-top:.35rem">Phone shows the address but nothing opens? Windows is blocking it:
+        set this Wi-Fi to <strong>Private</strong> (Settings &gt; Network &amp; internet &gt; Wi-Fi &gt; your network),
+        open Kairokee-Phone again and click <strong>Allow</strong> if Windows asks.</div>
+    </div>
   </div>
 
   <form id="searchForm" class="searchbar">
@@ -319,14 +345,20 @@
       <button id="keyDown" class="btn nudge" type="button" aria-label="Lower key">&minus;</button>
       <span id="keyVal" class="keyval">0</span>
       <button id="keyUp" class="btn nudge" type="button" aria-label="Higher key">+</button>
-      <span id="keyMsg" class="muted" style="font-size:.85rem"></span>
+      <button id="keyReset" class="btn nudge" type="button">Reset</button>
+      <span id="keyMsg" class="muted" style="font-size:.85rem;flex-basis:100%"></span>
     </div>
     <div class="mix">
       <label for="speedSel">Speed</label>
       <select id="speedSel" class="btn">
+        <option value="0.5">50%</option>
+        <option value="0.6">60%</option>
         <option value="0.7">70%</option>
+        <option value="0.75">75%</option>
         <option value="0.8">80%</option>
+        <option value="0.85">85%</option>
         <option value="0.9">90%</option>
+        <option value="0.95">95%</option>
         <option value="1" selected>Normal</option>
         <option value="1.1">110%</option>
         <option value="1.2">120%</option>
@@ -363,6 +395,15 @@
       <span id="srcMsg" class="muted" style="font-size:.85rem;flex-basis:100%"></span>
     </div>
 
+    <div id="fixRow" class="mix" style="flex-wrap:wrap">
+      <label>Timing check</label>
+      <button id="autoFixBtn" class="btn" type="button" title="Compares the lyrics with the singing and moves them all if they are early or late">Auto-fix timing</button>
+      <button id="aiFixBtn" class="btn" type="button" title="Whisper listens to the singing; each line gets the time it is really sung. The words stay exactly as they are.">Fix timing with AI (slow)</button>
+      <button id="aiFixStop" class="btn" type="button" hidden>Stop</button>
+      <button id="undoFixBtn" class="btn" type="button" hidden>Restore original lyrics</button>
+      <span id="aiFixMsg" class="muted" style="font-size:.85rem;flex-basis:100%"></span>
+      <span id="timingMsg" class="muted" style="font-size:.85rem;flex-basis:100%"></span>
+    </div>
     <div class="timing">
       <label for="offset">Lyrics timing</label>
       <button class="btn nudge" type="button" data-nudge="-1">-1s</button>
@@ -409,10 +450,24 @@
   <div class="actions"><button id="candClose" class="btn" type="button">Close</button></div>
 </dialog>
 
+<dialog id="writeDialog">
+  <h2 style="margin-top:0">This song already has lyrics</h2>
+  <p class="muted" style="margin-top:0">The app listens to the singing either way. What should it do with what it hears?</p>
+  <button id="writeKeep" class="choice" type="button">
+    <strong>Keep the words and fix the timing (recommended)</strong>
+    <span>Every line gets the time it is really sung. The words stay exactly as they are now.</span>
+  </button>
+  <button id="writeReplace" class="choice" type="button">
+    <strong>Replace with AI-written lyrics</strong>
+    <span>The app writes new words from the audio. Often less accurate, above all in Arabic. The current lyrics can be restored afterwards.</span>
+  </button>
+  <div class="actions"><button id="writeCancel" class="btn" type="button">Cancel</button></div>
+</dialog>
+
 <dialog id="editDialog">
   <h2 style="margin-top:0">Edit lyrics</h2>
   <p class="muted" style="margin-top:0">One line per lyric, each starting with its time, like <code>[01:23.45] text</code>.
-    Lyrics written by the app also carry the time of each word, like <code>&lt;01:23.80&gt;word</code>: keep them, or remove them all.</p>
+    Lyrics written or timed by the app also carry the time of each word, like <code>&lt;01:23.80&gt;word</code>: keep them, or remove them all.</p>
   <textarea id="editText" spellcheck="false"></textarea>
   <div class="actions">
     <button id="editCancel" class="btn" type="button">Cancel</button>
@@ -550,6 +605,7 @@ api("/api/config").then((c) => {
   if (c.fast === undefined) c.fast = c.device !== "cpu";
   machine = c;
   showDeviceNote();
+  showPhoneBox(c.phoneUrl);
   if (c.version) $("#versionLine").textContent = "Kairokee " + c.version;
 }).catch(() => {});
 
@@ -566,6 +622,17 @@ api("/api/update").then((u) => {
   $("#updateBox").hidden = false;
   $("#updateHide").onclick = () => { lsSet("kairokee-hide-update", u.latest); $("#updateBox").hidden = true; };
 }).catch(() => {});
+
+// phone mode: the address + its QR code, shown on the computer only (not on the phone that already opened it)
+function showPhoneBox(url) {
+  const onThisComputer = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  if (!url || !onThisComputer) return;
+  $("#phoneAddr").textContent = url;
+  const img = $("#phoneQr");
+  img.onerror = () => { img.hidden = true; };          // QR part not installed yet: the address alone still works
+  img.src = "/api/qr";
+  $("#phoneBox").hidden = false;
+}
 
 function showDeviceNote() {
   const el = $("#deviceNote");
@@ -857,6 +924,7 @@ async function openSong(slug) {
   $("#lyricsNote").textContent = generated
     ? "These lyrics were written by the app from the audio, so some words may be wrong. Use Edit lyrics to fix them."
     : data.source ? "Lyrics from: " + data.source + ". Wrong song? Press Find online lyrics to choose another." : "";
+  showTiming(data);
   $("#splitMsg").textContent = "Takes " + etaText(etaFor("split", data.duration)) + " on this computer.";
   $("#splitBtn").disabled = false;
   history.replaceState(null, "", "#" + enc(slug));
@@ -1071,8 +1139,16 @@ $("#splitBtn").addEventListener("click", async () => {
 });
 
 /* ---------- write lyrics from the vocals ---------- */
-$("#genBtn").addEventListener("click", async () => {
-  if (lines.length && !confirm("This replaces the current lyrics with lyrics written by the app from the audio. They are usually less accurate than lyrics found online (especially for Arabic songs). You can restore the current lyrics afterwards. Continue?")) return;
+$("#genBtn").addEventListener("click", () => {
+  const generated = !!(song.source && song.source.startsWith("Written by the app"));
+  if (lines.length && !generated) { $("#writeDialog").showModal(); return; }   // never replace good lyrics without asking
+  if (lines.length && !confirm("Write the lyrics again from the audio? This replaces the current app-written lyrics.")) return;
+  writeLyricsFromAudio();
+});
+$("#writeCancel").addEventListener("click", () => $("#writeDialog").close());
+$("#writeKeep").addEventListener("click", () => { $("#writeDialog").close(); fixTimingWithAI(); });
+$("#writeReplace").addEventListener("click", () => { $("#writeDialog").close(); writeLyricsFromAudio(); });
+async function writeLyricsFromAudio() {
   const btn = $("#genBtn"), msg = $("#genMsg"), slug = song.slug, t0 = Date.now();
   btn.disabled = true;
   msg.className = "muted";
@@ -1098,7 +1174,7 @@ $("#genBtn").addEventListener("click", async () => {
     msg.textContent = err.message;
     btn.disabled = false;
   }
-});
+}
 
 /* ---------- lyrics source: online search / restore previous ---------- */
 $("#onlineBtn").addEventListener("click", async () => {
@@ -1169,6 +1245,103 @@ $("#restoreBtn").addEventListener("click", async () => {
   }
 });
 
+/* ---------- automatic timing check (whole-song shift) ---------- */
+function timingText(t) {
+  if (!t || !t.status) return "Lyrics early or late everywhere? Press Auto-fix timing (takes a second).";
+  const sec = (x) => (x > 0 ? "+" : "") + Number(x).toFixed(2) + " s";
+  if (t.status === "shifted") return "Timing auto-shifted by " + sec(t.total_shift || t.shift) + " to match the singing. The slider still works on top.";
+  if (t.status === "ok") return t.total_shift ? "Timing auto-shifted by " + sec(t.total_shift) + " and checked: it matches the singing."
+                                              : "Timing checked: it already matches the singing.";
+  if (t.status === "restored") return "Original lyrics restored. Timing not verified.";
+  if (t.status === "retimed") return "Timing fixed line by line with AI: " + t.placed + " of " + t.lines +
+    " lines matched the singing (" + Math.round(t.share * 100) + "%). The words were not changed.";
+  if (t.status === "retime_failed") return "AI timing fix not used: only " + Math.round(t.share * 100) +
+    "% of the lines matched the singing, so the old timing is kept. Try Auto-fix timing or the slider below.";
+  return "Timing not verified" + (t.reason ? " (" + t.reason + ")" : "") + ". Use the slider below if the lyrics are early or late.";
+}
+function showTiming(data) {
+  $("#fixRow").hidden = !data.lyrics;
+  $("#autoFixBtn").hidden = !data.canAutoFix;
+  $("#autoFixBtn").disabled = false;
+  $("#undoFixBtn").hidden = !data.hasOriginal;
+  $("#aiFixBtn").hidden = !data.canAutoFix;
+  $("#aiFixBtn").disabled = false;
+  $("#aiFixMsg").className = "muted";
+  $("#aiFixMsg").textContent = data.canAutoFix ? "AI fix takes " +
+    (data.hasTranscript ? "a few seconds (the singing was already listened to)" : etaText(etaFor("transcribe", data.duration)) + " on this computer") + "." : "";
+  $("#undoFixBtn").disabled = false;
+  const msg = $("#timingMsg");
+  msg.className = "muted";
+  msg.textContent = data.canAutoFix || data.timing ? timingText(data.timing)
+    : "This song has no vocals track, so the timing cannot be checked automatically. Use the slider below.";
+}
+// new lyrics / offset from the server, without stopping the music
+async function reloadLyrics(slug) {
+  const data = await api("/api/song/" + enc(slug));
+  if (!song || song.slug !== slug) return;
+  Object.assign(song, { lyrics: data.lyrics, hasOriginal: data.hasOriginal, timing: data.timing, hasTranscript: data.hasTranscript });
+  lines = parseLRC(data.lyrics);
+  offset = Number(data.offset) || 0;
+  setOffsetUI();
+  renderLyrics();
+  showTiming(data);
+}
+$("#autoFixBtn").addEventListener("click", async () => {
+  const slug = song.slug, msg = $("#timingMsg");
+  $("#autoFixBtn").disabled = true;
+  msg.className = "muted";
+  msg.textContent = "Comparing the lyrics with the singing...";
+  try {
+    await postJSON("/api/song/" + enc(slug) + "/auto-timing", {});
+    await reloadLyrics(slug);
+  } catch (err) {
+    msg.className = "error";
+    msg.textContent = err.message;
+    $("#autoFixBtn").disabled = false;
+  }
+});
+async function fixTimingWithAI() {
+  const btn = $("#aiFixBtn"), msg = $("#aiFixMsg"), slug = song.slug, t0 = Date.now();
+  btn.disabled = true;
+  msg.className = "muted";
+  msg.textContent = "Starting...";
+  try {
+    const { job } = await postJSON("/api/song/" + enc(slug) + "/retime", { language: $("#langSel").value });
+    const stop = $("#aiFixStop");
+    stop.hidden = false; stop.disabled = false;
+    stop.onclick = () => { stop.disabled = true; stopJob(job); };
+    try {
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const j = await api("/api/job/" + job);
+        if (j.state === "cancelled") { msg.textContent = "Stopped. The lyrics were not changed."; btn.disabled = false; return; }
+        if (j.state === "error") throw new Error(j.error);
+        if (j.state === "done") break;
+        msg.textContent = (j.detail || "Listening to the vocals... The app is working, it is not frozen.") +
+          "  (" + fmt((Date.now() - t0) / 1000) + ")";
+      }
+    } finally { stop.hidden = true; }
+    if (song && song.slug === slug) await reloadLyrics(slug);
+  } catch (err) {
+    msg.className = "error";
+    msg.textContent = err.message;
+    btn.disabled = false;
+  }
+}
+$("#aiFixBtn").addEventListener("click", fixTimingWithAI);
+$("#undoFixBtn").addEventListener("click", async () => {
+  const slug = song.slug;
+  $("#undoFixBtn").disabled = true;
+  try {
+    await postJSON("/api/song/" + enc(slug) + "/restore-original", {});
+    await reloadLyrics(slug);
+  } catch (err) {
+    $("#timingMsg").className = "error";
+    $("#timingMsg").textContent = err.message;
+    $("#undoFixBtn").disabled = false;
+  }
+});
+
 /* ---------- lyrics view ---------- */
 function renderLyrics() {
   const box = $("#lyrics");
@@ -1194,7 +1367,7 @@ function renderLyrics() {
       const words = ln.text.split(/\s+/).filter(Boolean);
       p._words = words.map((w, k) => {
         const sp = document.createElement("span");
-        sp.className = "w";
+        sp.className = ARABIC.test(w) ? "w r" : "w";
         sp.textContent = w;
         p.append(sp);
         if (k < words.length - 1) p.append(document.createTextNode(" "));
@@ -1212,7 +1385,43 @@ function renderLyrics() {
     box.append(p);
     lineEls.push(p);
   });
+  // when each word starts and ends, worked out once here so the per-frame work stays tiny
+  lineEls.forEach((el, i) => {
+    if (el._words) Object.assign(el, wordTimes(lines[i], lines[i + 1] ? lines[i + 1].t : null, el._words));
+  });
   activeIdx = -2;
+}
+
+// Start and end of each word of a line. Uses the word times from the lyrics file (enhanced LRC) when
+// there are some; otherwise spreads the line's time over its words by their number of letters.
+function wordTimes(ln, nextT, spans) {
+  const n = spans.length;
+  const lens = spans.map((s) => s.textContent.length + 1);
+  const next = nextT === null ? ln.t + 6 : nextT;
+  let ws;
+  if (ln.wt && ln.wt.length === n) {
+    ws = ln.wt.slice();
+  } else {
+    const span = Math.min(Math.max(next - ln.t - 0.25, 0.6), Math.min(7, 0.09 * lens.reduce((a, b) => a + b, 0) + 0.6));
+    const total = lens.reduce((a, b) => a + b, 0);
+    let acc = 0;
+    ws = lens.map((l) => { const s = ln.t + span * acc / total; acc += l; return s; });
+    ws.push(ln.t + span);                                  // where the last word ends
+  }
+  const we = [];
+  for (let k = 0; k < n; k++) {
+    const after = k + 1 < ws.length ? ws[k + 1] : next - 0.1;
+    // a word fills until the next word starts, but not much longer than it takes to sing it
+    we.push(ws[k] + Math.max(0.12, Math.min(after - ws[k], 0.12 * lens[k] + 0.6)));
+  }
+  return { _ws: ws.slice(0, n), _we: we };
+}
+
+function resetWords(el) {
+  if (!el || !el._words) return;
+  for (const w of el._words) { w.classList.remove("done"); w.style.removeProperty("--p"); }
+  el._sung = 0;
+  el._fill = -1;
 }
 
 function updateLyrics(now) {
@@ -1223,10 +1432,7 @@ function updateLyrics(now) {
     lineEls.forEach((el, k) => {
       el.classList.toggle("active", k === i);
       el.classList.toggle("past", k < i);
-      if (k !== i && el._sung) {
-        el._words.forEach((w) => w.classList.remove("sung"));
-        el._sung = 0;
-      }
+      if (k !== i && (el._sung || el._fill >= 0)) resetWords(el);
     });
     activeIdx = i;
     const el = lineEls[Math.max(i, 0)], box = $("#lyrics");   // before the first line: show the first line
@@ -1238,19 +1444,28 @@ function updateLyrics(now) {
     }
   }
   if (i >= 0 && lineEls[i]._words) {
-    const ln = lines[i], el = lineEls[i];
-    let n;
-    if (ln.wt && ln.wt.length === el._words.length) {
-      n = ln.wt.filter((wt) => wt <= t + 0.05).length;      // the real time of each word
-    } else {                                                 // spread the words over the line
-      const next = lines[i + 1] ? lines[i + 1].t : ln.t + 5;
-      const dur = Math.min(Math.max(next - ln.t - 0.25, 0.6), 7);
-      const p = Math.max(0, Math.min(1, (t - ln.t) / dur));
-      n = Math.min(el._words.length, Math.ceil(p * el._words.length - 0.0001));
+    // per frame: count the words already finished, and how far the word being sung is filled
+    const el = lineEls[i], ws = el._ws, we = el._we, words = el._words;
+    let c = 0;
+    while (c < ws.length && ws[c] <= t) c++;                  // words started
+    let done = c, fill = 0;
+    if (c > 0 && t < we[c - 1]) {                            // the last started word is still being sung
+      done = c - 1;
+      fill = (t - ws[c - 1]) / (we[c - 1] - ws[c - 1]);
     }
-    if (n !== el._sung) {
-      el._words.forEach((w, k) => w.classList.toggle("sung", k < n));
-      el._sung = n;
+    if (done !== el._sung) {
+      for (let k = 0; k < words.length; k++) {
+        const isDone = k < done;
+        if (words[k].classList.contains("done") !== isDone) words[k].classList.toggle("done", isDone);
+        if (isDone || k > done) words[k].style.removeProperty("--p");
+      }
+      el._sung = done;
+      el._fill = -1;
+    }
+    const q = Math.round(fill * 100) / 100;                  // only touch the page when the fill really changes
+    if (done < words.length && q !== el._fill) {
+      words[done].style.setProperty("--p", q);
+      el._fill = q;
     }
   }
   updateCountdown(i, t);
@@ -1400,14 +1615,21 @@ function showKey() {
   $("#keyVal").textContent = (n > 0 ? "+" : "") + n;
   $("#keyDown").disabled = n <= -6;
   $("#keyUp").disabled = n >= 6;
-  $("#keyMsg").textContent = n ? "" : "Lower it if the song is too high for you.";
+  $("#keyReset").disabled = n === 0;
+  $("#keyMsg").textContent = n ? "Music, ad-libs and the singer's guide voice all move together, at the same speed."
+                               : "Lower it if the song is too high for you.";
 }
 async function changeKey(delta) {
   if (!song) return;
   const n = Math.max(-6, Math.min(6, (song.key || 0) + delta));
   const slug = song.slug;
-  $("#keyDown").disabled = $("#keyUp").disabled = true;
-  $("#keyMsg").textContent = "Changing the key... (a few seconds)";
+  $("#keyDown").disabled = $("#keyUp").disabled = $("#keyReset").disabled = true;
+  // a key used recently is ready at once; a new one is made now (the expected time is measured on this computer)
+  const t0 = Date.now(), eta = etaText(etaFor("key", song.duration));
+  const tickMsg = () => { $("#keyMsg").textContent = "Changing the key... expected " + eta +
+    " the first time (" + fmt((Date.now() - t0) / 1000) + "). The music keeps playing meanwhile."; };
+  tickMsg();
+  const ticker = setInterval(tickMsg, 1000);
   try {
     const r = await postJSON("/api/song/" + enc(slug) + "/key", { semitones: n });
     if (!song || song.slug !== slug) return;
@@ -1425,11 +1647,12 @@ async function changeKey(delta) {
     showKey();
     $("#keyMsg").textContent = err.message;
     return;
-  }
+  } finally { clearInterval(ticker); }
   showKey();
 }
 $("#keyDown").addEventListener("click", () => changeKey(-1));
 $("#keyUp").addEventListener("click", () => changeKey(1));
+$("#keyReset").addEventListener("click", () => changeKey(-(song ? song.key || 0 : 0)));
 $("#speedSel").addEventListener("change", (e) => {
   speed = parseFloat(e.target.value) || 1;
   stems.forEach((x) => { x.el.playbackRate = speed; });
@@ -1439,7 +1662,9 @@ $("#speedSel").addEventListener("change", (e) => {
 function toggleStage(force) {
   const on = force === undefined ? !document.body.classList.contains("stage") : force;
   document.body.classList.toggle("stage", on);
-  if (on && document.documentElement.requestFullscreen && !document.fullscreenElement) {
+  if (window.pywebview && window.pywebview.api && window.pywebview.api.fullscreen) {
+    window.pywebview.api.fullscreen(on);   // the Mac app's own window (Kairokee.app)
+  } else if (on && document.documentElement.requestFullscreen && !document.fullscreenElement) {
     document.documentElement.requestFullscreen().catch(() => {});
   } else if (!on && document.fullscreenElement) {
     document.exitFullscreen().catch(() => {});

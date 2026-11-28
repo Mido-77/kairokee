@@ -63,6 +63,17 @@ computer: nothing you make is uploaded or shared.
 
 ## Install on Windows
 
+**Easiest: the installer.** Download **`Kairokee-Setup-<version>.exe`** (about 360 MB) and open it. If Windows
+says *"Windows protected your PC"*, click **More info**, then **Run anyway** (Kairokee is not signed with a
+paid certificate). It installs for you only, with no administrator password, and opens Kairokee in its own
+window. The first start downloads PyTorch for your PC (about 200 MB, or 2.6 GB with an NVIDIA card),
+showing progress in the window. If the internet drops, open Kairokee again and it continues where it
+stopped. The lyrics and ad-lib models then download in the background. The **Kairokee** menu has phone
+mode, open in the browser, the songs and log folders, and Repair. Uninstall it from **Settings > Apps**:
+your songs are kept. It uses the same songs and models as the folder version below.
+
+**Or the folder version:**
+
 1. Download **`Kairokee-Windows.zip`** (from the [latest release](../../releases/latest), or ask Mido).
 2. Right-click the zip, choose **Extract All**, and extract it to a simple place such as your
    **Documents** folder. Do not run it from inside the zip.
@@ -70,7 +81,9 @@ computer: nothing you make is uploaded or shared.
 4. If Windows says *"Windows protected your PC"*, click **More info**, then **Run anyway**
    (Kairokee is not signed with a paid certificate).
 5. **The first time**, a black window sets everything up: it downloads about 3 GB and takes
-   10 to 60 minutes. Keep the window open. If the internet drops, open `Kairokee.bat` again: it continues.
+   10 to 60 minutes. The AI models (1 to 4 GB) download at the same time, so the first song does not
+   wait for them. Keep the window open. If the internet drops, open `Kairokee.bat` again: it continues
+   where it stopped.
 6. Your browser opens Kairokee, and a **Kairokee icon** is added to your desktop. Next time, start it from
    that icon: it opens in a few seconds.
 
@@ -86,6 +99,16 @@ computer: nothing you make is uploaded or shared.
 
 ## Install on a Mac
 
+**Easiest: the app.** Download **`Kairokee-<version>.dmg`**, open it and drag **Kairokee** to **Applications**.
+Open it from Applications. The first time, macOS blocks it (Kairokee is not signed with a paid Apple
+certificate): click **Done**, open **System Settings > Privacy & Security**, click **Open Anyway** next to
+*"Kairokee was blocked"*, and confirm. Everything is inside the app (about 460 MB to download), so it opens
+in its own window right away, with no setup. The lyrics and ad-lib models download in the background the
+first time. The **Kairokee** menu has phone mode, open in the browser, and the songs and log folders.
+It uses the same songs and models as the version below.
+
+**Or the folder version:**
+
 1. Download **`Kairokee-Mac.zip`** (from the [latest release](../../releases/latest), or ask Mido).
 2. Double-click the zip. A **Kairokee** folder appears; you can move it anywhere (for example Documents).
 3. Open the folder and double-click **`Kairokee.command`**.
@@ -94,8 +117,8 @@ computer: nothing you make is uploaded or shared.
      **Open Anyway** next to *"Kairokee.command was blocked"*, and confirm.
    - (On macOS 14 you can also right-click `Kairokee.command`, choose **Open**, then **Open**.)
    You only do this once.
-5. **The first time**, a Terminal window sets everything up: about 3 GB, 10 to 60 minutes.
-   Keep it open (the Mac is kept awake meanwhile).
+5. **The first time**, a Terminal window sets everything up: about 3 GB, 10 to 60 minutes, with the
+   AI models downloading at the same time. Keep it open (the Mac is kept awake meanwhile).
 6. Your browser opens Kairokee.
 
 **To stop Kairokee**, close the Terminal window (or press Ctrl+C in it).
@@ -209,7 +232,7 @@ and if the graphics chip fails, the step is retried automatically on the process
 
 ## How fast is it
 
-Times for a 3 to 4 minute song, after the first use (the first use of each feature downloads its model):
+Times for a 3 to 4 minute song, once the AI models are downloaded (the setup gets them in the background):
 
 | Computer | Make karaoke (whole vocals) | + split the ad-libs | Write lyrics |
 |---|---|---|---|
@@ -281,7 +304,8 @@ Only from well-known official sources:
 | The installer tool (uv), a private copy of Python, Deno | GitHub (fixed versions, checksums verified) |
 | The programs (PyTorch and others) | pytorch.org and pypi.org |
 | ffmpeg (audio tool) | GitHub / gyan.dev (Windows), ffmpeg.martin-riedl.de (Mac), checksums verified |
-| The AI models | Hugging Face and GitHub (only when a feature is first used) |
+| The AI models | Hugging Face and GitHub (in the background during the first setup; any that are missing, when a feature is first used) |
+| Optional mirror | If `setup/mirror.txt` has an address, the big files are tried there first (same checksums) |
 | Songs you pick | YouTube, through yt-dlp |
 | Lyrics / cover pictures | LRCLIB / Apple iTunes search |
 | Update notice | a small file on GitHub saying the newest version |
@@ -304,7 +328,13 @@ Nothing is installed outside the Kairokee folders, and no administrator password
 | `setup/requirements.txt`, `setup/constraints.txt` | Python packages and their exact versions (shared by both systems) |
 | `setup/selftest.py` | Checks PyTorch and the graphics chip after setup |
 | `setup/dml_bench.py` | Measures AMD / Intel graphics against the processor (Windows setup) |
+| `setup/prefetch.py` | Downloads the AI models in the background during the first setup |
+| `setup/mirror.txt` | Optional address of a fast mirror for the big downloads (empty: original sources only) |
+| `tools/build_mirror.py` | Fills that mirror (for example a Hugging Face repository) with every big file |
 | `tools/build_release.py` | Builds both zips |
+| `app/desktop_app.py` | The installed apps (Mac and Windows): first start, server, window, menu |
+| `tools/build_mac_app.sh`, `mac/` | Builds `Kairokee.app` and the `.dmg` (on a Mac; workflow `.github/workflows/mac-app.yml`) |
+| `tools/build_windows_app.ps1`, `windows/Kairokee.iss` | Builds the Windows app and `Kairokee-Setup.exe` (Inno Setup; workflow `.github/workflows/windows-app.yml`) |
 | `tools/publish_update.py` | Publishes the "new version" notice |
 | `tools/smoke_test.py` | Uses every main feature once against an installed Kairokee |
 | `tools/bench_split.py` | Speed / quality benchmark for the ad-lib splitter |
@@ -319,8 +349,13 @@ Nothing is installed outside the Kairokee folders, and no administrator password
 3. `python tools/build_release.py`: writes `Kairokee-Windows.zip` and `Kairokee-Mac.zip` next to this
    folder, with the right line endings and the executable permission the Mac `.command` files need.
    Don't zip by hand on Windows.
-4. Publish a GitHub release with the two zips.
-5. `python tools/publish_update.py "What changed" "..."`: everyone's Kairokee then shows the notice
+4. Apps: Actions tab > **Mac app (.dmg)** and **Windows app (installer)** > Run workflow, then download the
+   `.dmg` and `Kairokee-Setup.exe` from each run's Artifacts. To sign and notarize the Mac app, add the secrets listed at the top of `.github/workflows/mac-app.yml`.
+5. Publish a GitHub release with the two zips, the `.dmg` and `Kairokee-Setup.exe`.
+   If a version in the launchers changed (PyTorch, ffmpeg, uv, Deno) and you use a mirror, run
+   `python tools/build_mirror.py --upload USER/kairokee-mirror` first (old installs only get slower if
+   you forget: the original addresses are always the fallback).
+6. `python tools/publish_update.py "What changed" "..."`: everyone's Kairokee then shows the notice
    (it reads a secret gist; the code stays private).
 
 ### Launcher options

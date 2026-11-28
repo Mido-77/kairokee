@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>Kairokee</string>
+    <key>CFBundleDisplayName</key>
+    <string>Kairokee</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.mido77.kairokee</string>
+    <key>CFBundleExecutable</key>
+    <string>Kairokee</string>
+    <key>CFBundleIconFile</key>
+    <string>Kairokee</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@VERSION@</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSArchitecturePriority</key>
+    <array>
+        <string>arm64</string>
+    </array>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.music</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <!-- the window shows the local Kairokee server (http://127.0.0.1) -->
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>In phone mode, phones on the same Wi-Fi can open Kairokee.</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Kairokee - for personal use only, with music you are allowed to use.</string>
+</dict>
+</plist>

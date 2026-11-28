@@ -1,0 +1,102 @@
+# Builds the Kairokee app for Windows and its installer (tools/build_windows_app.ps1), installs it silently the
+# way a user would, starts it once (first start downloads PyTorch, then the window opens and loads the page),
+# and uses every main feature once with the app's own Python (tools/smoke_test.py).
+# The installer is kept as a download on the run's page (Artifacts, 14 days).
+#
+# Runs only when started by hand (Actions tab > "Windows app (installer)" > Run workflow).
+# GitHub's virtual PCs have no graphics card, so this tests the processor path (PyTorch CPU version).
+name: Windows app (installer)
+
+on:
+  workflow_dispatch:
+    inputs:
+      split:
+        description: "Also test the singer / ad-lib split (adds ~10 minutes)"
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+
+      - name: Build the app and the installer
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_windows_app.ps1
+
+      - name: Install it (silently, like a user who clicks Next)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist -Filter 'Kairokee-Setup-*.exe' | Select-Object -First 1
+          $dir = "$env:RUNNER_TEMP\Kairokee-app"
+          $p = Start-Process $setup.FullName -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"", '/TASKS=') -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer failed: $($p.ExitCode)" }
+          Get-ChildItem $dir | Format-Table Name
+          "APPDIR=$dir" >> $env:GITHUB_ENV
+          "KAIROKEE_HOME=$env:RUNNER_TEMP\kairokee-home" >> $env:GITHUB_ENV
+
+      - name: First start (downloads PyTorch, opens the window, loads the page, quits)
+        shell: pwsh
+        run: |
+          & "$env:APPDIR\python\python.exe" "$env:APPDIR\app\desktop_app.py" --check
+          if ($LASTEXITCODE -ne 0) { Get-Content "$env:KAIROKEE_HOME\logs\kairokee-app-*.log" -ErrorAction SilentlyContinue; throw "check failed" }
+          Get-Content "$env:KAIROKEE_HOME\app-state.json"
+
+      - name: Second start (must be quick and download nothing)
+        shell: pwsh
+        run: |
+          $t = Measure-Command { & "$env:APPDIR\python\python.exe" "$env:APPDIR\app\desktop_app.py" --check }
+          if ($LASTEXITCODE -ne 0) { throw "check failed" }
+          "second start: $([int]$t.TotalSeconds) s"
+
+      - name: Make a spoken test sentence
+        continue-on-error: true      # some Windows images have no voices; the test then runs without speech
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Speech
+          $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $s.SetOutputToWaveFile("$env:RUNNER_TEMP\voice.wav")
+          $s.Speak('Hello world. This is a karaoke test. We are singing along with the music tonight.')
+          $s.Dispose()
+
+      - name: Smoke test with the app's own Python
+        shell: pwsh
+        run: |
+          $state = Get-Content "$env:KAIROKEE_HOME\app-state.json" | ConvertFrom-Json
+          $env:PYTHONPATH = $state.TorchDir
+          $env:PATH = "$env:APPDIR\bin;$env:PATH"
+          $voice = @()
+          if (Test-Path "$env:RUNNER_TEMP\voice.wav") { $voice = @('--voice', "$env:RUNNER_TEMP\voice.wav") }
+          $split = @()
+          if ('${{ inputs.split }}' -eq 'true') { $split = @('--split') }
+          & "$env:APPDIR\python\python.exe" "$env:APPDIR\tools\smoke_test.py" --home "$env:KAIROKEE_HOME" @voice @split
+          if ($LASTEXITCODE -ne 0) { throw "smoke test failed" }
+
+      - name: Uninstall (keeps the songs)
+        shell: pwsh
+        run: |
+          $p = Start-Process "$env:APPDIR\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait -PassThru
+          "uninstaller: $($p.ExitCode); app folder left: $(Test-Path "$env:APPDIR\python")"
+
+      - name: Keep the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kairokee-Setup
+          path: dist/Kairokee-Setup-*.exe
+          retention-days: 14
+          compression-level: 0
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-app-logs
+          path: ${{ env.KAIROKEE_HOME }}\logs
+          if-no-files-found: ignore
