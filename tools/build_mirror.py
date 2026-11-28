@@ -57,17 +57,7 @@ def torch_wheels(ps):
     indexes = re.findall(r"Index = '([^']+)'", ps) + [ps_value(ps, "CpuIndex")]
     pkgs = [("torch", ps_value(ps, "TorchVersion")), ("torchaudio", ps_value(ps, "TorchAudioVersion")),
             ("torchvision", ps_value(ps, "TorchVisionVersion"))]
-    out = []
-    for index in indexes:
-        for pkg, ver in pkgs:
-            page_url = f"{index}/{pkg}/"
-            page = urllib.request.urlopen(page_url, timeout=60).read().decode()
-            m = re.search(r'href="([^"#]*?/?(' + re.escape(pkg) + "-" + re.escape(ver) + r"(?:%2B[A-Za-z0-9.]+)?-"
-                          + py_tag + "-" + py_tag + r'-win_amd64\.whl))#sha256=([0-9a-f]{64})"', page)
-            if not m:
-                raise SystemExit(f"[!] {pkg} {ver} not found on {page_url}")
-            out.append((urllib.parse.unquote(m.group(2)), m.group(3), urllib.parse.urljoin(page_url, m.group(1))))
-    return out
+    return [prefetch.find_wheel(index, pkg, ver, py_tag) for index in indexes for pkg, ver in pkgs]
 
 
 def all_files(skip_torch):

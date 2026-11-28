@@ -111,6 +111,21 @@ def get_file(name, sha, urls, folder, mirror):
     return False
 
 
+def find_wheel(index, pkg, version, py_tag="cp311", platform="win_amd64"):
+    """(file name, sha256, address) of one PyTorch file on a PyTorch package index, for example
+    find_wheel("https://download.pytorch.org/whl/cu126", "torch", "2.14.1"). The checksum is the index's own."""
+    import re
+
+    page_url = f"{index.rstrip('/')}/{pkg}/"
+    req = urllib.request.Request(page_url, headers={"User-Agent": "Kairokee-setup"})
+    page = urllib.request.urlopen(req, timeout=60).read().decode()
+    m = re.search(r'href="([^"#]*?/?(' + re.escape(pkg) + "-" + re.escape(version) + r"(?:%2B[A-Za-z0-9.]+)?-"
+                  + py_tag + "-" + py_tag + "-" + platform + r'\.whl))#sha256=([0-9a-f]{64})"', page)
+    if not m:
+        raise RuntimeError(f"{pkg} {version} is not on {page_url}")
+    return urllib.parse.unquote(m.group(2)), m.group(3), urllib.parse.urljoin(page_url, m.group(1))
+
+
 def get_whisper(models, size, kind):
     try:
         from huggingface_hub import snapshot_download

@@ -58,7 +58,7 @@ jobs:
           echo "KAIROKEE_HOME=$RUNNER_TEMP/kairokee-home" >> "$GITHUB_ENV"
           export KAIROKEE_HOME="$RUNNER_TEMP/kairokee-home"
           A="dist/Kairokee.app/Contents"
-          "$A/MacOS/Kairokee" "$A/Resources/app/mac_app.py" --check
+          "$A/MacOS/Kairokee" "$A/Resources/app/desktop_app.py" --check
           cat "$KAIROKEE_HOME"/app-state.json
 
       - name: Make a spoken test sentence

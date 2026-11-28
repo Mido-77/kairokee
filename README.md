@@ -321,7 +321,7 @@ Nothing is installed outside the Kairokee folders, and no administrator password
 | `setup/mirror.txt` | Optional address of a fast mirror for the big downloads (empty: original sources only) |
 | `tools/build_mirror.py` | Fills that mirror (for example a Hugging Face repository) with every big file |
 | `tools/build_release.py` | Builds both zips |
-| `tools/build_mac_app.sh`, `mac/`, `app/mac_app.py` | Builds `Kairokee.app` and the `.dmg` (on a Mac; workflow `.github/workflows/mac-app.yml`) |
+| `tools/build_mac_app.sh`, `mac/`, `app/desktop_app.py` | Builds `Kairokee.app` and the `.dmg` (on a Mac; workflow `.github/workflows/mac-app.yml`) |
 | `tools/publish_update.py` | Publishes the "new version" notice |
 | `tools/smoke_test.py` | Uses every main feature once against an installed Kairokee |
 | `tools/bench_split.py` | Speed / quality benchmark for the ad-lib splitter |

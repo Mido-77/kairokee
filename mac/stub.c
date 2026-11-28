@@ -2,7 +2,7 @@
  *
  * It runs the Python that is inside the app (Contents/Resources/python) in this same process, so macOS
  * sees one app called Kairokee (its name in the menu bar, its icon in the Dock) and not "Python".
- *   - Opened from Finder (no arguments): runs Contents/Resources/app/mac_app.py (the window and the server).
+ *   - Opened from Finder (no arguments): runs Contents/Resources/app/desktop_app.py (the window and the server).
  *   - With arguments: behaves exactly like the python command. The app starts its helper programs this way
  *     (sys.executable is this program), for example: Kairokee server.py, Kairokee -m pip ...
  * Never writes .pyc files: the app must not change itself (that would break its signature).
@@ -37,7 +37,7 @@ int main(int argc, char **argv) {
         if (slash) *slash = 0;
     }
     snprintf(home, sizeof(home), "%s/Resources/python", contents);
-    snprintf(script, sizeof(script), "%s/Resources/app/mac_app.py", contents);
+    snprintf(script, sizeof(script), "%s/Resources/app/desktop_app.py", contents);
 
     PyPreConfig pre;
     PyPreConfig_InitPythonConfig(&pre);
