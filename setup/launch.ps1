@@ -90,18 +90,94 @@ function Invoke-Native {
     throw "$What failed. Scroll up to read the error. A weak internet connection is the usual cause: just open Kairokee again and it will continue."
 }
 
-function Get-File([string]$Url, [string]$Dest, [string]$Sha256 = '') {
+# Download one file: tries each address in turn, continues a broken download where it stopped (with the
+# curl.exe that comes with Windows 10 1803 and newer) and checks the SHA-256 checksum.
+# A script block (not a function) so that it can also run in the background with Start-Job.
+$FetchBlock = {
+    param([string[]]$Urls, [string]$Dest, [string]$Sha256, [bool]$ShowProgress)
+    $ProgressPreference = 'SilentlyContinue'
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    $haveCurl = Test-Path $curl
     $part = "$Dest.part"
-    if (Test-Path $part) { Remove-Item -Force $part }
-    Invoke-WebRequest -Uri $Url -OutFile $part -UseBasicParsing
-    if ($Sha256) {
-        $got = (Get-FileHash -Algorithm SHA256 $part).Hash.ToLowerInvariant()
-        if ($got -ne $Sha256.ToLowerInvariant()) {
-            Remove-Item -Force $part -ErrorAction SilentlyContinue
-            throw "The download from $(([uri]$Url).Host) was damaged or changed (checksum does not match). Open Kairokee again to retry."
+    $why = ''
+    foreach ($url in $Urls) {
+        for ($try = 1; $try -le 4; $try++) {
+            $before = 0
+            if (Test-Path $part) { $before = (Get-Item $part).Length }
+            $ok = $false
+            $code = 0
+            try {
+                if ($haveCurl) {
+                    # -C - continues the download; -y/-Y: give up on a stalled connection after 60 s and continue
+                    $a = @('-fL', '-C', '-', '--connect-timeout', '30', '-y', '60', '-Y', '10000', '-o', $part, $url)
+                    if ($ShowProgress) { $a = @('-#') + $a } else { $a = @('-sS') + $a }
+                    & $curl @a
+                    $code = $LASTEXITCODE
+                    $ok = ($code -eq 0)
+                    if (-not $ok) { $why = "curl error $code from $(([uri]$url).Host)" }
+                }
+                else {
+                    if (Test-Path $part) { Remove-Item -Force $part }
+                    Invoke-WebRequest -Uri $url -OutFile $part -UseBasicParsing
+                    $ok = $true
+                }
+            }
+            catch { $why = "$($_.Exception.Message) ($(([uri]$url).Host))" }
+            if (Test-Path $part) {
+                $good = $ok
+                if ($Sha256) { $good = ((Get-FileHash -Algorithm SHA256 $part).Hash.ToLowerInvariant() -eq $Sha256.ToLowerInvariant()) }
+                if ($good) { Move-Item -Force $part $Dest; return }
+                if ($ok) {
+                    $why = "the download from $(([uri]$url).Host) was damaged or changed (checksum does not match)"
+                    Remove-Item -Force $part
+                }
+                elseif ((Get-Item $part).Length -le $before) { Remove-Item -Force $part }   # no progress: start fresh
+            }
+            if ($code -eq 22) { break }   # the server said no (for example "not found"): try the next address
+            if ($try -lt 4) { Start-Sleep -Seconds 3 }
         }
     }
-    Move-Item -Force $part $Dest
+    throw "Could not download $(Split-Path -Leaf $Dest): $why"
+}
+
+function Get-Mirror {
+    # Optional fast copy of the big downloads (setup\mirror.txt, see tools/build_mirror.py).
+    # It is tried first; the original addresses stay as the fallback, and checksums are always checked.
+    if ($env:KAIROKEE_MIRROR) { return $env:KAIROKEE_MIRROR.Trim().TrimEnd('/') }
+    $f = Join-Path $SetupDir 'mirror.txt'
+    if (Test-Path $f) {
+        foreach ($line in (Get-Content $f)) {
+            $l = "$line".Trim()
+            if ($l -and (-not $l.StartsWith('#'))) { return $l.TrimEnd('/') }
+        }
+    }
+    return ''
+}
+
+function Get-Urls([string[]]$Urls) {
+    # the mirror keeps each file under the file name of its original address
+    if (-not $Mirror) { return $Urls }
+    return @("$Mirror/$($Urls[0].Split('/')[-1])") + $Urls
+}
+
+function Get-File([string[]]$Urls, [string]$Dest, [string]$Sha256 = '', [switch]$Progress) {
+    & $FetchBlock (Get-Urls $Urls) $Dest $Sha256 ([bool]$Progress)
+}
+
+function Start-Fetch([string[]]$Urls, [string]$Dest, [string]$Sha256) {
+    # the same download, in the background; finish it with Wait-Fetch
+    try { return (Start-Job -ScriptBlock $FetchBlock -ArgumentList @((Get-Urls $Urls), $Dest, $Sha256, $false)) }
+    catch { return $null }
+}
+
+function Wait-Fetch($job) {
+    if (-not $job) { return }
+    try {
+        Wait-Job $job | Out-Null
+        Receive-Job $job -ErrorAction SilentlyContinue 2>&1 | Out-Null
+    }
+    catch { }
+    Remove-Job $job -Force -ErrorAction SilentlyContinue
 }
 
 function Test-Internet {
@@ -252,12 +328,77 @@ function Test-DirectML([string]$gpuName) {
 }
 
 # ----------------------------------------------------------------------------- setup (first run)
+function Get-TorchWheels([string]$index) {
+    # The three PyTorch files, downloaded directly (from the mirror, else from the PyTorch server) instead of
+    # through uv: a broken download then continues where it stopped instead of starting again (the NVIDIA
+    # version is 2.6 GB), with a progress bar. The checksums come from the PyTorch server's own list.
+    $dir = Join-Path $KHome 'cache\wheels'
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $files = @()
+    foreach ($w in @(@('torch', $TorchVersion), @('torchaudio', $TorchAudioVersion), @('torchvision', $TorchVisionVersion))) {
+        $pageUrl = "$index/$($w[0])/"
+        $page = (Invoke-WebRequest -Uri $pageUrl -UseBasicParsing -TimeoutSec 60).Content
+        $re = 'href="([^"#]*?/?(' + [regex]::Escape($w[0]) + '-' + [regex]::Escape($w[1]) +
+            '(?:%2B[A-Za-z0-9.]+)?-' + $PyTag + '-' + $PyTag + '-win_amd64\.whl))#sha256=([0-9a-f]{64})"'
+        $m = [regex]::Match($page, $re)
+        if (-not $m.Success) { throw "$($w[0]) $($w[1]) is not on the PyTorch server's list" }
+        $url = $m.Groups[1].Value
+        if ($url -notmatch '^https?://') { $url = (New-Object System.Uri((New-Object System.Uri($pageUrl)), $url)).AbsoluteUri }
+        $dest = Join-Path $dir ([uri]::UnescapeDataString($m.Groups[2].Value))
+        if (-not (Test-Path $dest)) {
+            Write-Info "Downloading $(Split-Path -Leaf $dest)..."
+            Get-File @($url) $dest $m.Groups[3].Value -Progress
+        }
+        $files += $dest
+    }
+    return $files
+}
+
 function Install-Torch([string]$device, [string]$build = '', [bool]$swapOnly = $false) {
     if ($device -eq 'cuda') { $index = $CudaBuilds[$build].Index } else { $index = $CpuIndex }
     $a = @('pip', 'install', '--python', $VenvPy, '--reinstall')
     if ($swapOnly) { $a += '--no-deps' }
-    $a += @("torch==$TorchVersion", "torchaudio==$TorchAudioVersion", "torchvision==$TorchVisionVersion", '--index-url', $index)
+    $wheels = @()
+    try { $wheels = @(Get-TorchWheels $index) }
+    catch {
+        Write-Note "Could not download PyTorch directly ($($_.Exception.Message)). The installer tool downloads it instead."
+        $wheels = @()
+    }
+    if ($wheels.Count -eq 3) { $a += $wheels }
+    else { $a += @("torch==$TorchVersion", "torchaudio==$TorchAudioVersion", "torchvision==$TorchVisionVersion") }
+    $a += @('--index-url', $index)
     Invoke-Native $Uv $a 'Installing PyTorch (the biggest download)' 3
+}
+
+function Start-ModelDownload($gpu) {
+    # Downloads the AI models in the background while PyTorch and the rest install (setup\prefetch.py), with
+    # a small separate Python environment, so it never touches the main one while that is being installed.
+    # Returns the process, or $null. Never stops the setup: the app downloads any missing model itself.
+    try {
+        $envDir = Join-Path $KHome 'cache\prefetch-env'
+        $py = Join-Path $envDir 'Scripts\python.exe'
+        if (Test-Path $envDir) { Remove-Item -Recurse -Force $envDir }
+        $r = Get-NativeOutput $Uv @('venv', $envDir, '--python', $PyRequest, '--quiet')
+        if ($r.Code -ne 0) { throw ($r.Out -join ' ') }
+        $r = Get-NativeOutput $Uv @('pip', 'install', '--python', $py, '--quiet', 'huggingface_hub', 'hf-xet', '-c', (Join-Path $SetupDir 'constraints.txt'))
+        if ($r.Code -ne 0) { throw ($r.Out -join ' ') }
+        $models = Join-Path $DataDir 'models'
+        New-Item -ItemType Directory -Force $models | Out-Null
+        $whisper = Get-Whisper $gpu.Device $gpu.VramMB
+        $a = @('-I', ('"' + (Join-Path $SetupDir 'prefetch.py') + '"'), '--models', ('"' + $models + '"'), '--demucs', '--whisper', $whisper)
+        # the ad-lib model (900 MB) only where splitting ad-libs is quick; elsewhere it is downloaded if it is used
+        if ($gpu.Device -eq 'cuda') { $a += '--adlib' }
+        if ($Mirror) { $a += @('--mirror', $Mirror) }
+        $log = Join-Path $LogDir 'prefetch.log'
+        $p = Start-Process -FilePath $py -ArgumentList $a -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+        $null = $p.Handle
+        Write-Ok "The AI models download in the background at the same time (Whisper $whisper$(if ($gpu.Device -eq 'cuda') { ', ad-lib splitter' }))"
+        return $p
+    }
+    catch {
+        Write-Note "Could not start downloading the AI models early ($($_.Exception.Message)). The app downloads them when it first needs them."
+        return $null
+    }
 }
 
 function Invoke-SelfTest {
@@ -336,6 +477,22 @@ function Invoke-Setup {
     Invoke-Native $Uv @('venv', $VenvDir, '--python', $PyRequest) 'Creating the Kairokee environment'
     Write-Ok 'Ready'
 
+    # From here on, the smaller downloads run in the background while PyTorch (the big one) installs
+    $ffmpegZip = Join-Path $KHome 'cache\ffmpeg.zip'
+    $haveSystem = (Get-Command ffmpeg -ErrorAction SilentlyContinue) -and (Get-Command ffprobe -ErrorAction SilentlyContinue)
+    $haveOwn = (Test-Path (Join-Path $FfmpegDir 'ffmpeg.exe')) -and (Test-Path (Join-Path $FfmpegDir 'ffprobe.exe'))
+    $ffmpegJob = $null
+    if ((-not $haveSystem) -and (-not $haveOwn) -and (-not (Test-Path $ffmpegZip))) {
+        New-Item -ItemType Directory -Force (Split-Path -Parent $ffmpegZip) | Out-Null
+        $ffmpegJob = Start-Fetch $FfmpegUrls $ffmpegZip $FfmpegSha
+    }
+    $denoJob = $null
+    if (-not (Test-Path (Join-Path $DenoDir 'deno.exe'))) {
+        New-Item -ItemType Directory -Force $DenoDir | Out-Null
+        $denoJob = Start-Fetch @($DenoUrl) (Join-Path $DenoDir 'deno.zip') $DenoSha
+    }
+    $models = Start-ModelDownload $gpu
+
     Write-Title "[4/$total] Installing PyTorch ($($gpu.Device.ToUpper()) version) - this is the big one, please wait"
     Install-Torch $gpu.Device $gpu.Build
     Write-Ok 'Installed'
@@ -348,23 +505,23 @@ function Invoke-Setup {
     Write-Ok 'Installed'
 
     Write-Title "[6/$total] Getting ffmpeg (audio tool)"
-    $haveSystem = (Get-Command ffmpeg -ErrorAction SilentlyContinue) -and (Get-Command ffprobe -ErrorAction SilentlyContinue)
-    $haveOwn = (Test-Path (Join-Path $FfmpegDir 'ffmpeg.exe')) -and (Test-Path (Join-Path $FfmpegDir 'ffprobe.exe'))
     if ($haveSystem) { Write-Ok 'ffmpeg is already installed on this PC' }
     elseif ($haveOwn) { Write-Ok 'Ready' }
     else {
+        if ($ffmpegJob) { Write-Info 'Finishing the download (it ran during the PyTorch install)...' }
+        Wait-Fetch $ffmpegJob
         $done = $false
-        foreach ($url in $FfmpegUrls) {
+        for ($round = 1; ($round -le 2) -and (-not $done); $round++) {
             try {
-                Write-Info "Downloading from $(([uri]$url).Host) ..."
+                if (-not (Test-Path $ffmpegZip)) {
+                    Write-Info 'Downloading...'
+                    Get-File $FfmpegUrls $ffmpegZip $FfmpegSha
+                }
                 $tmp = Join-Path $KHome 'cache\ffmpeg-tmp'
                 if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
-                New-Item -ItemType Directory -Force $tmp | Out-Null
-                $zip = Join-Path $tmp 'ffmpeg.zip'
-                Get-File $url $zip $FfmpegSha
-                Expand-Archive -Force $zip (Join-Path $tmp 'x')
-                $ff = Get-ChildItem (Join-Path $tmp 'x') -Recurse -Filter ffmpeg.exe | Select-Object -First 1
-                $fp = Get-ChildItem (Join-Path $tmp 'x') -Recurse -Filter ffprobe.exe | Select-Object -First 1
+                Expand-Archive -Force $ffmpegZip $tmp
+                $ff = Get-ChildItem $tmp -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+                $fp = Get-ChildItem $tmp -Recurse -Filter ffprobe.exe | Select-Object -First 1
                 if ($ff -and $fp) {
                     New-Item -ItemType Directory -Force $FfmpegDir | Out-Null
                     Copy-Item $ff.FullName (Join-Path $FfmpegDir 'ffmpeg.exe') -Force
@@ -372,13 +529,14 @@ function Invoke-Setup {
                     $done = $true
                 }
                 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
-                if ($done) { break }
             }
-            catch { Write-Note "That download did not work: $($_.Exception.Message)" }
+            catch { Write-Note "That did not work: $($_.Exception.Message)" }
+            Remove-Item -Force $ffmpegZip -ErrorAction SilentlyContinue
         }
         if (-not $done) { throw 'Could not download ffmpeg. Check the internet connection and open Kairokee again.' }
         Write-Ok 'Ready'
     }
+    Wait-Fetch $denoJob   # Deno is unpacked after the setup (Confirm-YouTubeHelpers)
 
     Write-Title "[7/$total] Testing everything"
     $device = $gpu.Device
@@ -432,6 +590,16 @@ function Invoke-Setup {
             LastYtdlpCheck = (Get-Date).ToString('o')
         })
     Set-Shortcut $true
+    Remove-Item -Recurse -Force (Join-Path $KHome 'cache\wheels') -ErrorAction SilentlyContinue   # 2.6 GB, installed now
+    if ($models -and (-not $models.HasExited)) {
+        if ($SetupOnly) {
+            Write-Info 'Waiting for the AI models to finish downloading...'
+            $models.WaitForExit()
+        }
+        else {
+            Write-Note 'Some AI models are still downloading in the background (logs\prefetch.log). Kairokee can be used already; keep this window open so they can finish.'
+        }
+    }
     Write-Host ''
     Write-Host 'Setup finished. You will not see this part again.' -ForegroundColor Green
 }
@@ -490,7 +658,7 @@ function Confirm-YouTubeHelpers {
             Write-Info 'Getting Deno (a small program that YouTube downloads need)...'
             New-Item -ItemType Directory -Force $DenoDir | Out-Null
             $zip = Join-Path $DenoDir 'deno.zip'
-            Get-File $DenoUrl $zip $DenoSha
+            if (-not (Test-Path $zip)) { Get-File @($DenoUrl) $zip $DenoSha }   # already there if the setup got it
             Expand-Archive -Force $zip $DenoDir
             Remove-Item -Force $zip
             if (-not (Test-Path $denoExe)) { throw 'deno.exe was not found after unpacking.' }
@@ -615,6 +783,8 @@ function Start-Kairokee($state) {
 $IsArm = ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') -or ($env:PROCESSOR_ARCHITEW6432 -eq 'ARM64')
 # On Windows on ARM the normal x64 Python runs through Windows 11's emulation (most AI packages have no ARM build)
 if ($IsArm) { $PyRequest = 'cpython-3.11-windows-x86_64-none' } else { $PyRequest = '3.11' }
+$PyTag = 'cp311'             # the Python version above, as PyTorch's file names write it
+$Mirror = Get-Mirror
 $KHome = Get-KairokeeHome
 $ToolsDir = Join-Path $KHome 'tools'
 $Uv = Join-Path $ToolsDir 'uv.exe'

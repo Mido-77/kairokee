@@ -16,8 +16,9 @@ HOW TO START
 3. Windows may say "Windows protected your PC". This happens because the app is
    not signed with a paid certificate. Click "More info", then "Run anyway".
 4. The FIRST time, a black window installs everything. This downloads about 3 GB
-   and takes 10 to 60 minutes, depending on your internet. Keep the window open and the PC awake.
-   If the internet drops, just open Kairokee.bat again - it continues.
+   and takes 10 to 60 minutes, depending on your internet. The AI models download at the same time.
+   Keep the window open and the PC awake.
+   If the internet drops, just open Kairokee.bat again - it continues where it stopped.
 5. After that, Kairokee starts in a few seconds and opens your browser at
    http://localhost:8000  (if another program already uses that address, Kairokee
    picks the next free one, for example http://localhost:8001, and tells you).
@@ -40,7 +41,8 @@ WHAT YOU CAN DO WITH A SONG
 
 THE FIRST TIME YOU USE EACH FEATURE
 -----------------------------------
-Some AI models download only when first needed (once only, then they are kept):
+The setup downloads the AI models in the background. Any that are not there yet are
+downloaded when first needed (once only, then they are kept):
  - Splitting the singer from the ad-libs:  about 1 GB
  - Writing lyrics from the audio:          0.5 GB to 3 GB (depends on your PC)
 

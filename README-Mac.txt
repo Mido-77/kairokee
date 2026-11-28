@@ -31,7 +31,8 @@ HOW TO START
    You only do this once. Kairokee-Phone.command and Kairokee-Repair.command then open
    without the warning too.
 4. The FIRST time, a Terminal window installs everything. This downloads about 3 GB
-   and takes 10 to 60 minutes, depending on your internet. Keep the window open.
+   and takes 10 to 60 minutes, depending on your internet. The AI models download at the
+   same time. Keep the window open.
    (The Mac is kept awake while it installs.)
    If the internet drops, just open Kairokee.command again - it continues.
 5. After that, Kairokee starts in a few seconds and opens your browser at
@@ -57,7 +58,8 @@ WHAT YOU CAN DO WITH A SONG
 
 THE FIRST TIME YOU USE EACH FEATURE
 -----------------------------------
-Some AI models download only when first needed (once only, then they are kept):
+The setup downloads the AI models in the background. Any that are not there yet are
+downloaded when first needed (once only, then they are kept):
  - Splitting the singer from the ad-libs:  about 1 GB
  - Writing lyrics from the audio:          0.5 GB or 1.5 GB (depends on your Mac's memory)
 

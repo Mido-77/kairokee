@@ -937,6 +937,21 @@ def split_worker(args):
     sep.separate(str(vocals_path))
 
 
+def wait_for_prefetch(path, say, total_mb=900):
+    """The setup may still be downloading this model in the background (setup/prefetch.py writes
+    <name>.part and touches it as it grows). Wait for it instead of downloading it a second time.
+    Returns True once the file is there; False if no download is going on (or it stopped)."""
+    import time
+
+    part = path.with_name(path.name + ".part")
+    while part.exists() and time.time() - part.stat().st_mtime < 90:
+        mb = part.stat().st_size // 2**20
+        say(f"The ad-lib model is still downloading in the background ({mb} of about {total_mb} MB). "
+            "It starts by itself when the download is done.")
+        time.sleep(3)
+    return path.exists()
+
+
 def split_vocals(vocals_path, folder, say=lambda msg: None):
     """Split a vocals track into lead vocals and backing vocals / ad-libs. Returns (lead_wav, backing_wav)."""
     import importlib.util
@@ -954,6 +969,8 @@ def split_vocals(vocals_path, folder, say=lambda msg: None):
         if dev != device:
             print("[!] The ad-lib split on the graphics chip failed - trying again on the processor (slower).")
             say(CPU_FALLBACK_MSG)
+        elif not (MODEL_DIR / model).exists() and wait_for_prefetch(MODEL_DIR / model, say):
+            say("")
         elif not (MODEL_DIR / model).exists():
             say("Downloading the ad-lib model (first time only, about 900 MB). This can take 10 minutes or more.")
             print("      downloading the ad-lib model (first time only, ~900 MB)...")

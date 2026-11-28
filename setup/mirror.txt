@@ -1,0 +1,6 @@
+# Optional fast mirror for the big setup downloads (PyTorch, ffmpeg, uv, Deno, voice and ad-lib models).
+# Put its address on the first line that does not start with #, for example:
+#   https://huggingface.co/USER/kairokee-mirror/resolve/main
+# Make it with: python tools/build_mirror.py --upload USER/kairokee-mirror
+# The mirror is tried first; the original addresses stay as the fallback, and every file is checked
+# against its checksum. Leave this file without an address to download from the original places only.

@@ -70,7 +70,9 @@ computer: nothing you make is uploaded or shared.
 4. If Windows says *"Windows protected your PC"*, click **More info**, then **Run anyway**
    (Kairokee is not signed with a paid certificate).
 5. **The first time**, a black window sets everything up: it downloads about 3 GB and takes
-   10 to 60 minutes. Keep the window open. If the internet drops, open `Kairokee.bat` again: it continues.
+   10 to 60 minutes. The AI models (1 to 4 GB) download at the same time, so the first song does not
+   wait for them. Keep the window open. If the internet drops, open `Kairokee.bat` again: it continues
+   where it stopped.
 6. Your browser opens Kairokee, and a **Kairokee icon** is added to your desktop. Next time, start it from
    that icon: it opens in a few seconds.
 
@@ -94,8 +96,8 @@ computer: nothing you make is uploaded or shared.
      **Open Anyway** next to *"Kairokee.command was blocked"*, and confirm.
    - (On macOS 14 you can also right-click `Kairokee.command`, choose **Open**, then **Open**.)
    You only do this once.
-5. **The first time**, a Terminal window sets everything up: about 3 GB, 10 to 60 minutes.
-   Keep it open (the Mac is kept awake meanwhile).
+5. **The first time**, a Terminal window sets everything up: about 3 GB, 10 to 60 minutes, with the
+   AI models downloading at the same time. Keep it open (the Mac is kept awake meanwhile).
 6. Your browser opens Kairokee.
 
 **To stop Kairokee**, close the Terminal window (or press Ctrl+C in it).
@@ -209,7 +211,7 @@ and if the graphics chip fails, the step is retried automatically on the process
 
 ## How fast is it
 
-Times for a 3 to 4 minute song, after the first use (the first use of each feature downloads its model):
+Times for a 3 to 4 minute song, once the AI models are downloaded (the setup gets them in the background):
 
 | Computer | Make karaoke (whole vocals) | + split the ad-libs | Write lyrics |
 |---|---|---|---|
@@ -281,7 +283,8 @@ Only from well-known official sources:
 | The installer tool (uv), a private copy of Python, Deno | GitHub (fixed versions, checksums verified) |
 | The programs (PyTorch and others) | pytorch.org and pypi.org |
 | ffmpeg (audio tool) | GitHub / gyan.dev (Windows), ffmpeg.martin-riedl.de (Mac), checksums verified |
-| The AI models | Hugging Face and GitHub (only when a feature is first used) |
+| The AI models | Hugging Face and GitHub (in the background during the first setup; any that are missing, when a feature is first used) |
+| Optional mirror | If `setup/mirror.txt` has an address, the big files are tried there first (same checksums) |
 | Songs you pick | YouTube, through yt-dlp |
 | Lyrics / cover pictures | LRCLIB / Apple iTunes search |
 | Update notice | a small file on GitHub saying the newest version |
@@ -304,6 +307,9 @@ Nothing is installed outside the Kairokee folders, and no administrator password
 | `setup/requirements.txt`, `setup/constraints.txt` | Python packages and their exact versions (shared by both systems) |
 | `setup/selftest.py` | Checks PyTorch and the graphics chip after setup |
 | `setup/dml_bench.py` | Measures AMD / Intel graphics against the processor (Windows setup) |
+| `setup/prefetch.py` | Downloads the AI models in the background during the first setup |
+| `setup/mirror.txt` | Optional address of a fast mirror for the big downloads (empty: original sources only) |
+| `tools/build_mirror.py` | Fills that mirror (for example a Hugging Face repository) with every big file |
 | `tools/build_release.py` | Builds both zips |
 | `tools/publish_update.py` | Publishes the "new version" notice |
 | `tools/smoke_test.py` | Uses every main feature once against an installed Kairokee |
@@ -320,6 +326,9 @@ Nothing is installed outside the Kairokee folders, and no administrator password
    folder, with the right line endings and the executable permission the Mac `.command` files need.
    Don't zip by hand on Windows.
 4. Publish a GitHub release with the two zips.
+   If a version in the launchers changed (PyTorch, ffmpeg, uv, Deno) and you use a mirror, run
+   `python tools/build_mirror.py --upload USER/kairokee-mirror` first (old installs only get slower if
+   you forget: the original addresses are always the fallback).
 5. `python tools/publish_update.py "What changed" "..."`: everyone's Kairokee then shows the notice
    (it reads a secret gist; the code stays private).
 
