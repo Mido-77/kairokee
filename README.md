@@ -88,6 +88,16 @@ computer: nothing you make is uploaded or shared.
 
 ## Install on a Mac
 
+**Easiest: the app.** Download **`Kairokee-<version>.dmg`**, open it and drag **Kairokee** to **Applications**.
+Open it from Applications. The first time, macOS blocks it (Kairokee is not signed with a paid Apple
+certificate): click **Done**, open **System Settings > Privacy & Security**, click **Open Anyway** next to
+*"Kairokee was blocked"*, and confirm. Everything is inside the app (about 460 MB to download), so it opens
+in its own window right away, with no setup. The lyrics and ad-lib models download in the background the
+first time. The **Kairokee** menu has phone mode, open in the browser, and the songs and log folders.
+It uses the same songs and models as the version below.
+
+**Or the folder version:**
+
 1. Download **`Kairokee-Mac.zip`** (from the [latest release](../../releases/latest), or ask Mido).
 2. Double-click the zip. A **Kairokee** folder appears; you can move it anywhere (for example Documents).
 3. Open the folder and double-click **`Kairokee.command`**.
@@ -311,6 +321,7 @@ Nothing is installed outside the Kairokee folders, and no administrator password
 | `setup/mirror.txt` | Optional address of a fast mirror for the big downloads (empty: original sources only) |
 | `tools/build_mirror.py` | Fills that mirror (for example a Hugging Face repository) with every big file |
 | `tools/build_release.py` | Builds both zips |
+| `tools/build_mac_app.sh`, `mac/`, `app/mac_app.py` | Builds `Kairokee.app` and the `.dmg` (on a Mac; workflow `.github/workflows/mac-app.yml`) |
 | `tools/publish_update.py` | Publishes the "new version" notice |
 | `tools/smoke_test.py` | Uses every main feature once against an installed Kairokee |
 | `tools/bench_split.py` | Speed / quality benchmark for the ad-lib splitter |
@@ -325,11 +336,13 @@ Nothing is installed outside the Kairokee folders, and no administrator password
 3. `python tools/build_release.py`: writes `Kairokee-Windows.zip` and `Kairokee-Mac.zip` next to this
    folder, with the right line endings and the executable permission the Mac `.command` files need.
    Don't zip by hand on Windows.
-4. Publish a GitHub release with the two zips.
+4. Mac app: Actions tab > **Mac app (.dmg)** > Run workflow, then download the `.dmg` from the run's
+   Artifacts. To sign and notarize it, add the secrets listed at the top of `.github/workflows/mac-app.yml`.
+5. Publish a GitHub release with the two zips (and the `.dmg`).
    If a version in the launchers changed (PyTorch, ffmpeg, uv, Deno) and you use a mirror, run
    `python tools/build_mirror.py --upload USER/kairokee-mirror` first (old installs only get slower if
    you forget: the original addresses are always the fallback).
-5. `python tools/publish_update.py "What changed" "..."`: everyone's Kairokee then shows the notice
+6. `python tools/publish_update.py "What changed" "..."`: everyone's Kairokee then shows the notice
    (it reads a secret gist; the code stays private).
 
 ### Launcher options
