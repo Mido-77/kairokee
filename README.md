@@ -63,6 +63,17 @@ computer: nothing you make is uploaded or shared.
 
 ## Install on Windows
 
+**Easiest: the installer.** Download **`Kairokee-Setup-<version>.exe`** (about 360 MB) and open it. If Windows
+says *"Windows protected your PC"*, click **More info**, then **Run anyway** (Kairokee is not signed with a
+paid certificate). It installs for you only, with no administrator password, and opens Kairokee in its own
+window. The first start downloads PyTorch for your PC (about 200 MB, or 2.6 GB with an NVIDIA card),
+showing progress in the window. If the internet drops, open Kairokee again and it continues where it
+stopped. The lyrics and ad-lib models then download in the background. The **Kairokee** menu has phone
+mode, open in the browser, the songs and log folders, and Repair. Uninstall it from **Settings > Apps**:
+your songs are kept. It uses the same songs and models as the folder version below.
+
+**Or the folder version:**
+
 1. Download **`Kairokee-Windows.zip`** (from the [latest release](../../releases/latest), or ask Mido).
 2. Right-click the zip, choose **Extract All**, and extract it to a simple place such as your
    **Documents** folder. Do not run it from inside the zip.
@@ -321,7 +332,9 @@ Nothing is installed outside the Kairokee folders, and no administrator password
 | `setup/mirror.txt` | Optional address of a fast mirror for the big downloads (empty: original sources only) |
 | `tools/build_mirror.py` | Fills that mirror (for example a Hugging Face repository) with every big file |
 | `tools/build_release.py` | Builds both zips |
-| `tools/build_mac_app.sh`, `mac/`, `app/desktop_app.py` | Builds `Kairokee.app` and the `.dmg` (on a Mac; workflow `.github/workflows/mac-app.yml`) |
+| `app/desktop_app.py` | The installed apps (Mac and Windows): first start, server, window, menu |
+| `tools/build_mac_app.sh`, `mac/` | Builds `Kairokee.app` and the `.dmg` (on a Mac; workflow `.github/workflows/mac-app.yml`) |
+| `tools/build_windows_app.ps1`, `windows/Kairokee.iss` | Builds the Windows app and `Kairokee-Setup.exe` (Inno Setup; workflow `.github/workflows/windows-app.yml`) |
 | `tools/publish_update.py` | Publishes the "new version" notice |
 | `tools/smoke_test.py` | Uses every main feature once against an installed Kairokee |
 | `tools/bench_split.py` | Speed / quality benchmark for the ad-lib splitter |
@@ -336,9 +349,9 @@ Nothing is installed outside the Kairokee folders, and no administrator password
 3. `python tools/build_release.py`: writes `Kairokee-Windows.zip` and `Kairokee-Mac.zip` next to this
    folder, with the right line endings and the executable permission the Mac `.command` files need.
    Don't zip by hand on Windows.
-4. Mac app: Actions tab > **Mac app (.dmg)** > Run workflow, then download the `.dmg` from the run's
-   Artifacts. To sign and notarize it, add the secrets listed at the top of `.github/workflows/mac-app.yml`.
-5. Publish a GitHub release with the two zips (and the `.dmg`).
+4. Apps: Actions tab > **Mac app (.dmg)** and **Windows app (installer)** > Run workflow, then download the
+   `.dmg` and `Kairokee-Setup.exe` from each run's Artifacts. To sign and notarize the Mac app, add the secrets listed at the top of `.github/workflows/mac-app.yml`.
+5. Publish a GitHub release with the two zips, the `.dmg` and `Kairokee-Setup.exe`.
    If a version in the launchers changed (PyTorch, ffmpeg, uv, Deno) and you use a mirror, run
    `python tools/build_mirror.py --upload USER/kairokee-mirror` first (old installs only get slower if
    you forget: the original addresses are always the fallback).

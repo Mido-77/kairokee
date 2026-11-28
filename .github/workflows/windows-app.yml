@@ -8,9 +8,6 @@
 name: Windows app (installer)
 
 on:
-  push:   # TEMPORARY while the installer is being made: remove before merging (then it runs only by hand)
-    branches: [faster-install-and-mac-app]
-    paths: [".github/workflows/windows-app.yml", "tools/build_windows_app.ps1", "windows/**", "app/**", "setup/**"]
   workflow_dispatch:
     inputs:
       split:
